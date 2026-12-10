@@ -1,0 +1,3 @@
+- [Nome do projeto: Folio](projeto-nome-folio.md) — nome escolhido, escopo e repositório
+- [Regras em AGENTS.md](regras-em-agents-md.md) — regras só no AGENTS.md, memória compartilhada no repo
+- [Stack](stack-proposta.md) — WPF + PDFium + PDFsharp fixado em 6.2.4 (MIT; 6.5+ é AGPL), WPF aguardando confirmação

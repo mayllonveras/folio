@@ -1,0 +1,26 @@
+# Visual Studio / .NET
+.vs/
+bin/
+obj/
+*.user
+*.suo
+*.userprefs
+*.rsuser
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+publish/
+*.nupkg
+TestResults/
+*.log
+
+# Ferramentas de agentes (configuração local, não compartilhar)
+.claude/settings.local.json
+
+# Segredos
+.env
+.env.*
+*.pfx
+*.snk
+secrets.json
