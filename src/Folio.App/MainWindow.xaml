@@ -108,6 +108,13 @@
                             <TextBlock Margin="8,0,0,0" Text="Anotar"/>
                         </StackPanel>
                     </ToggleButton>
+                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding InsertBlankPageCommand}"
+                            ToolTip="Inserir página em branco depois da atual (Ctrl+Shift+B)">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7C3;"/>
+                            <TextBlock Margin="8,0,0,0" Text="Página em branco"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -241,6 +248,12 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListBox.ContextMenu>
                         <ContextMenu>
+                            <MenuItem Header="Inserir página em branco depois"
+                                      InputGestureText="Ctrl+Shift+B"
+                                      Command="{Binding InsertBlankPageCommand}"/>
+                            <MenuItem Header="Inserir página em branco antes"
+                                      Command="{Binding InsertBlankPageBeforeCommand}"/>
+                            <Separator/>
                             <MenuItem Header="Remover páginas selecionadas"
                                       InputGestureText="Delete"
                                       Command="{Binding RemoveSelectedPagesCommand}"/>
