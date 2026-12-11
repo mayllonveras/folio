@@ -496,13 +496,24 @@ public static class PdfAnnotations
     {
         public static PageGeometry From(PdfPage page)
         {
-            var box = page.CropBox.IsZero ? page.MediaBox : page.CropBox;
+            // Lê as caixas sem as propriedades CropBox/MediaBox do PDFsharp: os getters delas CRIAM a chave quando ela
+            // não existe, e um /CropBox [0 0 0 0] gravado no arquivo fazia o Acrobat imprimir a página em branco
+            // (o PDFium ignora a caixa vazia na tela, por isso o defeito só aparecia ao imprimir).
+            var box = ReadBox(page, "/CropBox");
+            if (box.IsZero) box = ReadBox(page, "/MediaBox");
+            if (box.IsZero) box = new PdfRectangle(new PdfSharp.Drawing.XRect(0, 0, 612, 792)); // sem MediaBox: o tamanho Carta, como o Acrobat
             var left = Math.Min(box.X1, box.X2);
             var right = Math.Max(box.X1, box.X2);
             var bottom = Math.Min(box.Y1, box.Y2);
             var top = Math.Max(box.Y1, box.Y2);
             var rotate = ((page.Rotate % 360) + 360) % 360;
             return new PageGeometry(left, bottom, right, top, rotate);
+        }
+
+        private static PdfRectangle ReadBox(PdfPage page, string key)
+        {
+            var box = page.Elements.ContainsKey(key) ? page.Elements.GetRectangle(key) : new PdfRectangle();
+            return box.Width == 0 || box.Height == 0 ? new PdfRectangle() : box;
         }
 
         public PdfRect VisualToPdfRect(double left, double top, double width, double height) => Rotate switch
@@ -532,6 +543,7 @@ public static class PdfAnnotations
 
         try
         {
+            RemoveEmptyCropBoxes(document);
             edit(document, document.Pages[pageIndex]);
         }
         catch (Exception ex) when (PdfSharpEditor.IsPdfSharpFailure(ex))
@@ -539,6 +551,21 @@ public static class PdfAnnotations
             throw PdfSharpEditor.Wrap(ex);
         }
         return PdfSharpEditor.SaveToBytes(document);
+    }
+
+    /// <summary>
+    /// Conserta arquivos gravados por versões anteriores do Folio, que deixavam um <c>/CropBox [0 0 0 0]</c> na página
+    /// anotada. Uma caixa de área zero é inválida e faz o Acrobat imprimir a página em branco; sem ela, vale a MediaBox.
+    /// </summary>
+    private static void RemoveEmptyCropBoxes(PdfDocument document)
+    {
+        foreach (var page in document.Pages)
+        {
+            if (!page.Elements.ContainsKey("/CropBox")) continue;
+            var box = page.Elements.GetRectangle("/CropBox");
+            if (box.Width == 0 || box.Height == 0)
+                page.Elements.Remove("/CropBox");
+        }
     }
 
     /// <summary>Cria o dicionário comum às anotações e o acrescenta ao fim de <c>/Annots</c> da página.</summary>

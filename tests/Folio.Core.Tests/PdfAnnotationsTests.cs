@@ -317,6 +317,70 @@ public sealed class PdfAnnotationsTests
         Assert.Equal(0, outside);
     }
 
+    /// <summary>A caixa gravada no arquivo, ou null quando a chave não existe. Lida sem os getters do PDFsharp, que a criariam.</summary>
+    private static PdfRectangle? RawBox(byte[] pdf, int pageIndex, string key)
+    {
+        using var stream = new MemoryStream(pdf);
+        using var document = PdfReader.Open(stream, PdfDocumentOpenMode.Import);
+        var elements = document.Pages[pageIndex].Elements;
+        return elements.ContainsKey(key) ? elements.GetRectangle(key) : null;
+    }
+
+    private static byte[] PdfWithCropBoxes(params double[][] cropBoxes)
+    {
+        var document = new PdfDocument();
+        foreach (var crop in cropBoxes)
+        {
+            var page = document.AddPage();
+            page.Width = XUnit.FromPoint(PageWidth);
+            page.Height = XUnit.FromPoint(PageHeight);
+            page.Elements["/CropBox"] = new PdfArray(document, crop.Select(v => (PdfItem)new PdfReal(v)).ToArray());
+        }
+
+        using var stream = new MemoryStream();
+        document.Save(stream, closeStream: false);
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void AddFreeTextVisual_DoesNotWriteAnEmptyCropBox()
+    {
+        // Regressão: o getter page.CropBox do PDFsharp criava /CropBox [0 0 0 0], e o Acrobat imprimia a página em
+        // branco, só com a anotação.
+        var pdf = BlankPdf();
+        Assert.Null(RawBox(pdf, 0, "/CropBox"));
+
+        var (output, _) = PdfAnnotations.AddFreeTextVisual(pdf, 0, left: 20, top: 25, width: 180, text: "nota");
+
+        Assert.Null(RawBox(output, 0, "/CropBox"));
+        Assert.Single(PdfAnnotations.GetFreeTextAnnotations(output, 0));
+    }
+
+    [Fact]
+    public void Annotating_RemovesEmptyCropBoxesLeftByOlderVersions()
+    {
+        var pdf = PdfWithCropBoxes(new double[] { 0, 0, 0, 0 }, new double[] { 0, 0, 0, 0 });
+
+        var (output, _) = PdfAnnotations.AddFreeTextVisual(pdf, 1, left: 20, top: 25, width: 180, text: "nota");
+
+        Assert.Null(RawBox(output, 0, "/CropBox"));
+        Assert.Null(RawBox(output, 1, "/CropBox"));
+    }
+
+    [Fact]
+    public void Annotating_KeepsAValidCropBox()
+    {
+        var pdf = PdfWithCropBoxes(new double[] { 10, 20, 310, 220 });
+
+        var (output, annotation) = PdfAnnotations.AddFreeTextVisual(pdf, 0, left: 5, top: 5, width: 100, text: "nota");
+
+        var crop = RawBox(output, 0, "/CropBox");
+        Assert.NotNull(crop);
+        Assert.Equal((10d, 20d, 310d, 220d), (crop!.X1, crop.Y1, crop.X2, crop.Y2));
+        Assert.Equal(5, annotation.Left, 2);
+        Assert.Equal(5, annotation.Top, 2);
+    }
+
     [Fact]
     public void AddFreeTextVisual_OnNonZeroMediaBoxOrigin_MapsToVisibleArea()
     {
