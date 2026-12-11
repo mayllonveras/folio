@@ -8,6 +8,12 @@ using Folio.Core;
 
 namespace Folio.App.ViewModels;
 
+/// <summary>
+/// O que a janela precisa para imprimir: uma cópia do documento só para a impressão (o chamador a descarta), a página
+/// atual (para "Página atual" no diálogo) e o nome do trabalho na fila da impressora.
+/// </summary>
+public sealed record PrintJob(PdfRenderer Renderer, int CurrentPageIndex, string DocumentName);
+
 /// <summary>Escolha do usuário ao fechar ou trocar um documento com alterações pendentes.</summary>
 public enum UnsavedChangesChoice
 {
@@ -63,6 +69,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         OpenCommand = new RelayCommand(() => _ = OpenFromPickerAsync(), () => !_isBusy);
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => HasDocument && !_isBusy);
         SaveAsCommand = new RelayCommand(() => _ = SaveAsAsync(), () => HasDocument && !_isBusy);
+        PrintCommand = new RelayCommand(() => _ = PrintAsync(), () => HasDocument && !_isBusy);
         ToggleAnnotationModeCommand = new RelayCommand(() => IsAnnotationMode = !IsAnnotationMode, () => HasDocument);
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
@@ -83,6 +90,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand OpenCommand { get; }
     public ICommand SaveCommand { get; }
     public ICommand SaveAsCommand { get; }
+    public ICommand PrintCommand { get; }
     public ICommand ToggleAnnotationModeCommand { get; }
     public ICommand SelectToolCommand { get; }
     public ICommand TextToolCommand { get; }
@@ -101,6 +109,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     /// <summary>Pergunta ao usuário o que fazer com alterações pendentes (recebe o nome exibido do documento).</summary>
     public Func<string, UnsavedChangesChoice>? UnsavedChangesPrompt { get; set; }
+
+    /// <summary>
+    /// Mostra o diálogo de impressão e imprime o trabalho recebido. A janela é dona do <see cref="PrintJob.Renderer"/>
+    /// e deve descartá-lo ao terminar. O <see cref="Task"/> termina quando a impressão acaba ou é cancelada.
+    /// </summary>
+    public Func<PrintJob, Task>? PrintHandler { get; set; }
 
     /// <summary>Pede à janela para mostrar uma mensagem de erro.</summary>
     public event Action<string>? ErrorOccurred;
@@ -443,6 +457,34 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         try
         {
             return await EnsureUnsavedChangesHandledCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Imprime o documento como está na tela, inclusive o texto que ainda está sendo digitado numa caixa (ele é gravado
+    /// antes). Durante a impressão o documento fica ocupado, para que as páginas não mudem no meio do caminho.
+    /// </summary>
+    public async Task PrintAsync()
+    {
+        if (_isBusy || _document is null || PrintHandler is null) return;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            if (!await CommitActiveEditorCoreAsync())
+                return;
+
+            var name = string.IsNullOrWhiteSpace(_document.FilePath) ? "Documento" : Path.GetFileName(_document.FilePath);
+            await PrintHandler(new PrintJob(_document.OpenRenderer(), _currentPageIndex, name));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ErrorOccurred?.Invoke($"Não foi possível imprimir: {ex.Message}");
         }
         finally
         {
