@@ -20,7 +20,7 @@ Relatório completo: https://claude.ai/artifact/38Q9noqXZRDjNLbw5hnNWb (feito an
 `IPdfEditor` e os testes do app).
 
 **Como aplicar:** não proponha camadas, contêiner de DI ou interfaces novas sem duas implementações reais ou uma
-fronteira de teste. Ao concluir #42, atualize a tabela "Onde mexer" do `AGENTS.md`. A #41 está feita:
-os cálculos de zoom e rolagem foram para `PageLayout`, testado sem janela.
+fronteira de teste. A #41 (cálculos de zoom e rolagem em `PageLayout`) e a #42 (unificação de
+`ApplyDocumentChange` em `ReconcilePages`) estão feitas.
 
 Relacionado: [[motor-de-edicao]], [[regras-em-agents-md]], [[abrir-como-software-livre]].
