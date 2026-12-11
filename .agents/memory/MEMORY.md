@@ -7,3 +7,4 @@
 - [Arquitetura para IA](arquitetura-para-ia.md) — manter 2 camadas, sem DI/Clean Architecture; refatorações #41 a #43
 - [Abrir como software livre](abrir-como-software-livre.md) — MIT desde 2026-12-11; arquivos de contribuição feitos, falta CI (#33)
 - [Anotações no PDF](anotacoes-no-pdf.md) — PDFsharp grava /Highlight e /FreeText com /AP e Helvetica WinAnsi; PDFium não serve (aparência sem fonte)
+- [Atalho "f" para finalizar](atalho-f-finalizar.md) — quando o usuário digitar "f", fazer commit, PR e merge
