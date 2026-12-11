@@ -40,7 +40,7 @@ oficialmente o projeto em espaços públicos.
 ## Como relatar
 
 Relate comportamentos inaceitáveis em particular ao mantenedor, [@mayllonveras](https://github.com/mayllonveras),
-pelo e-mail CONTATO-A-DEFINIR. Todos os relatos serão analisados e investigados com rapidez e de forma justa, e a
+pelo e-mail <mayllonveras@gmail.com>. Todos os relatos serão analisados e investigados com rapidez e de forma justa, e a
 privacidade de quem relatou será respeitada.
 
 ## Medidas
