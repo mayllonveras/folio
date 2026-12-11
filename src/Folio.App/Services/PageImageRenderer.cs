@@ -9,12 +9,12 @@ namespace Folio.App.Services;
 /// As requisições entram numa fila de uma de cada vez; requisições canceladas enquanto
 /// esperam na fila são descartadas sem tocar no PDFium.
 /// </summary>
-public sealed class PageImageRenderer : IDisposable
+public sealed class PageImageRenderer
 {
-    private readonly PdfRenderer _renderer;
+    private readonly EditableDocument _document;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public PageImageRenderer(PdfRenderer renderer) => _renderer = renderer;
+    public PageImageRenderer(EditableDocument document) => _document = document;
 
     /// <summary>
     /// Lança <see cref="OperationCanceledException"/> se cancelado e
@@ -28,7 +28,7 @@ public sealed class PageImageRenderer : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             return await Task.Run(() =>
             {
-                var page = _renderer.Render(pageIndex, scale);
+                var page = _document.RenderPage(pageIndex, scale);
                 var bitmap = BitmapSource.Create(
                     page.PixelWidth, page.PixelHeight, 96, 96, PixelFormats.Bgr32, null, page.Bgra, page.Stride);
                 bitmap.Freeze(); // permite usar a imagem na thread da interface
@@ -40,6 +40,4 @@ public sealed class PageImageRenderer : IDisposable
             _gate.Release();
         }
     }
-
-    public void Dispose() => _renderer.Dispose();
 }

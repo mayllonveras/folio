@@ -29,10 +29,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     private static readonly double[] ZoomSteps = { 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0 };
 
+    private EditableDocument? _document;
     private PageImageRenderer? _images;
     private ObservableCollection<PageViewModel> _pages = new();
     private double[] _tops = Array.Empty<double>();
     private double _widestPage;
+    private double _contentHeight;
     private string? _filePath;
     private double _zoom = 1.0;
     private double _dpiScale = 1.0;
@@ -79,6 +81,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     // ---- Estado exposto à interface ----
 
+    /// <summary>Documento atualmente aberto em memória, ou <c>null</c> quando não há documento.</summary>
+    public EditableDocument? Document => _document;
+
     public ObservableCollection<PageViewModel> Pages
     {
         get => _pages;
@@ -92,15 +97,16 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         {
             if (!Set(ref _filePath, value)) return;
             Raise(nameof(Title));
-            Raise(nameof(HasDocument));
-            Raise(nameof(IsSidebarShown));
-            Raise(nameof(PageIndicator));
         }
     }
 
-    public bool HasDocument => _filePath is not null;
+    public bool HasDocument => _document is not null;
 
-    public string Title => _filePath is null ? "Folio" : $"{Path.GetFileName(_filePath)} — Folio";
+    public bool HasUnsavedChanges => _document?.HasUnsavedChanges ?? false;
+
+    public string Title => _document is null
+        ? "Folio"
+        : $"{(_filePath is null ? "Sem título" : Path.GetFileName(_filePath))} — Folio";
 
     public double Zoom => _zoom;
 
@@ -202,10 +208,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
         try
         {
-            PdfRenderer renderer;
+            EditableDocument document;
             try
             {
-                renderer = await Task.Run(() => PdfRenderer.Open(path));
+                document = await Task.Run(() => EditableDocument.Open(path));
             }
             catch (Exception ex)
             {
@@ -215,45 +221,227 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
                 return;
             }
 
-            var wasEmpty = !HasDocument;
-            CloseDocument();
-
-            _images = new PageImageRenderer(renderer);
-            var pages = renderer.PageSizes.Select((size, i) => new PageViewModel(i, size, this)).ToList();
-
-            _zoom = 1.0;
-            _scrollOffset = 0;
-            _currentPageIndex = 0;
-            _skipNextCurrentPageUpdate = false;
-            Pages = new ObservableCollection<PageViewModel>(pages);
-            FilePath = path;
-
-            // Ao abrir o primeiro documento a barra de miniaturas aparece e estreita a área visível, então
-            // o ajuste à largura espera a janela medir a área já com a barra (próximo SetViewport).
-            // Também espera quando a janela ainda não mediu nada.
-            _pendingInitialFit = wasEmpty || _viewportWidth <= 0;
-            if (!_pendingInitialFit)
-                _zoom = Math.Clamp(FitWidthZoom(pages[0]), MinZoom, MaxInitialZoom);
-
-            foreach (var page in pages)
-                page.ApplyZoom(_zoom);
-            Relayout();
-
-            Raise(nameof(Zoom));
-            Raise(nameof(ZoomText));
-            Raise(nameof(CurrentPageIndex));
-            Raise(nameof(PageIndicator));
-
-            ScrollToOffsetRequested?.Invoke(0, CenteredHorizontalOffset());
-            if (!_pendingInitialFit)
-                UpdateVisiblePages(); // com o ajuste pendente, as páginas visíveis são ativadas depois dele
-
+            AttachDocument(document);
         }
         finally
         {
             _isOpening = false;
             CommandManager.InvalidateRequerySuggested();
         }
+    }
+
+    /// <summary>Anexa um <see cref="EditableDocument"/> já aberto em memória (passa a ser dono do seu ciclo de vida).</summary>
+    public void AttachDocument(EditableDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+
+        var wasEmpty = !HasDocument;
+        CloseDocument();
+
+        _document = document;
+        _document.Changed += OnDocumentChanged;
+        _images = new PageImageRenderer(document);
+
+        var pages = document.PageSizes.Select((size, i) => new PageViewModel(i, size, this)).ToList();
+
+        _zoom = 1.0;
+        _scrollOffset = 0;
+        _currentPageIndex = 0;
+        _skipNextCurrentPageUpdate = false;
+        Pages = new ObservableCollection<PageViewModel>(pages);
+        FilePath = document.FilePath;
+
+        // Ao abrir o primeiro documento a barra de miniaturas aparece e estreita a área visível, então
+        // o ajuste à largura espera a janela medir a área já com a barra (próximo SetViewport).
+        // Também espera quando a janela ainda não mediu nada.
+        _pendingInitialFit = wasEmpty || _viewportWidth <= 0;
+        if (!_pendingInitialFit)
+            _zoom = Math.Clamp(FitWidthZoom(pages[0]), MinZoom, MaxInitialZoom);
+
+        foreach (var page in pages)
+            page.ApplyZoom(_zoom);
+        Relayout();
+
+        Raise(nameof(Document));
+        Raise(nameof(HasDocument));
+        Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(IsSidebarShown));
+        Raise(nameof(Title));
+        Raise(nameof(Zoom));
+        Raise(nameof(ZoomText));
+        Raise(nameof(CurrentPageIndex));
+        Raise(nameof(PageIndicator));
+
+        ScrollToOffsetRequested?.Invoke(0, CenteredHorizontalOffset());
+        if (!_pendingInitialFit)
+            SyncVisiblePages(force: true); // com o ajuste pendente, as páginas visíveis são ativadas depois dele
+    }
+
+    // ---- Atualização incremental após edição ----
+
+    private void OnDocumentChanged(object? sender, DocumentChangedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, _document)) return;
+        ApplyDocumentChange(e.Change);
+    }
+
+    private void ApplyDocumentChange(DocumentChange change)
+    {
+        if (_document is null) return;
+
+        var newSizes = _document.PageSizes;
+        var modifiedSet = change.ModifiedIndexes.Count > 0 ? new HashSet<int>(change.ModifiedIndexes) : null;
+
+        // Evita que ajustes intermediários da seleção da ListBox durante a mutação da coleção
+        // disparem rolagens indesejadas.
+        _updatingCurrentFromScroll = true;
+        try
+        {
+            if (change.InsertedIndexes.Count == 0
+                && change.ModifiedIndexes.Count == 0
+                && change.RemovedIndexes.Count > 0
+                && IsOrderPreserving(change.NewToOldPageMap))
+            {
+                for (var i = change.RemovedIndexes.Count - 1; i >= 0; i--)
+                {
+                    var oldIndex = change.RemovedIndexes[i];
+                    _pages[oldIndex].Shutdown();
+                    _pages.RemoveAt(oldIndex);
+                }
+
+                for (var i = 0; i < _pages.Count; i++)
+                    _pages[i].SetIndex(i);
+            }
+            else if (change.RemovedIndexes.Count == 0
+                     && change.ModifiedIndexes.Count == 0
+                     && change.InsertedIndexes.Count > 0
+                     && IsOrderPreserving(change.NewToOldPageMap))
+            {
+                foreach (var insertIndex in change.InsertedIndexes)
+                {
+                    var page = new PageViewModel(insertIndex, newSizes[insertIndex], this);
+                    page.ApplyZoom(_zoom);
+                    _pages.Insert(insertIndex, page);
+                }
+
+                for (var i = 0; i < _pages.Count; i++)
+                    _pages[i].SetIndex(i);
+            }
+            else if (change.RemovedIndexes.Count == 0
+                     && change.InsertedIndexes.Count == 0
+                     && IsIdentityMap(change.NewToOldPageMap))
+            {
+                foreach (var modifiedIndex in change.ModifiedIndexes)
+                    _pages[modifiedIndex].UpdatePage(modifiedIndex, newSizes[modifiedIndex], _zoom);
+            }
+            else
+            {
+                ReconcilePages(change, newSizes, modifiedSet);
+            }
+
+            Relayout();
+
+            if (_viewportHeight > 0)
+            {
+                var maxScroll = Math.Max(0, _contentHeight - _viewportHeight);
+                _scrollOffset = Math.Clamp(_scrollOffset, 0, maxScroll);
+                _currentPageIndex = PageAt(_scrollOffset + _viewportHeight * 0.4);
+            }
+            else
+            {
+                _scrollOffset = Math.Max(0, _scrollOffset);
+                _currentPageIndex = Math.Clamp(_currentPageIndex, 0, Math.Max(0, _pages.Count - 1));
+            }
+        }
+        finally
+        {
+            _updatingCurrentFromScroll = false;
+        }
+
+        Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(CurrentPageIndex));
+        Raise(nameof(PageIndicator));
+
+        SyncVisiblePages(force: true);
+
+        ScrollToOffsetRequested?.Invoke(_scrollOffset, null);
+    }
+
+    private void ReconcilePages(
+        DocumentChange change,
+        IReadOnlyList<PdfPageSize> newSizes,
+        HashSet<int>? modifiedSet)
+    {
+        var oldPages = _pages.ToArray();
+        foreach (var oldIndex in change.RemovedIndexes)
+            oldPages[oldIndex].Shutdown();
+
+        var target = new PageViewModel[newSizes.Count];
+        var keep = new HashSet<PageViewModel>(newSizes.Count);
+        for (var i = 0; i < newSizes.Count; i++)
+        {
+            var oldIndex = change.NewToOldPageMap[i];
+            PageViewModel vm;
+            if (oldIndex >= 0)
+            {
+                vm = oldPages[oldIndex];
+                if (modifiedSet is not null && modifiedSet.Contains(i))
+                    vm.UpdatePage(i, newSizes[i], _zoom);
+                else
+                    vm.SetIndex(i);
+            }
+            else
+            {
+                vm = new PageViewModel(i, newSizes[i], this);
+                vm.ApplyZoom(_zoom);
+            }
+
+            target[i] = vm;
+            keep.Add(vm);
+        }
+
+        for (var i = _pages.Count - 1; i >= 0; i--)
+        {
+            if (!keep.Contains(_pages[i]))
+                _pages.RemoveAt(i);
+        }
+
+        for (var i = 0; i < target.Length; i++)
+        {
+            if (i < _pages.Count && ReferenceEquals(_pages[i], target[i]))
+                continue;
+
+            var existingIndex = _pages.IndexOf(target[i]);
+            if (existingIndex >= 0)
+                _pages.Move(existingIndex, i);
+            else
+                _pages.Insert(i, target[i]);
+        }
+    }
+
+    private static bool IsOrderPreserving(IReadOnlyList<int> map)
+    {
+        var previous = -1;
+        for (var i = 0; i < map.Count; i++)
+        {
+            var oldIndex = map[i];
+            if (oldIndex < 0) continue;
+            if (oldIndex <= previous) return false;
+            previous = oldIndex;
+        }
+
+        return true;
+    }
+
+    private static bool IsIdentityMap(IReadOnlyList<int> map)
+    {
+        for (var i = 0; i < map.Count; i++)
+        {
+            if (map[i] != i)
+                return false;
+        }
+
+        return true;
     }
 
     // ---- Área visível ----
@@ -271,7 +459,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             SetZoom(Math.Clamp(FitWidthZoom(_pages[0]), MinZoom, MaxInitialZoom), keepAnchor: false);
         }
 
-        UpdateVisiblePages();
+        SyncVisiblePages(force: false);
 
         if (_skipNextCurrentPageUpdate)
             _skipNextCurrentPageUpdate = false; // acabamos de rolar a pedido do usuário: mantém a página escolhida
@@ -279,7 +467,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             UpdateCurrentPageFromScroll();
     }
 
-    private void UpdateVisiblePages()
+    private void SyncVisiblePages(bool force)
     {
         if (_pages.Count == 0)
         {
@@ -291,10 +479,26 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         var overscan = _viewportHeight * 0.5;
         var first = PageAt(_scrollOffset - overscan);
         var last = PageAt(_scrollOffset + _viewportHeight + overscan);
+
+        if (force)
+        {
+            for (var i = 0; i < _pages.Count; i++)
+            {
+                if (i >= first && i <= last)
+                    _pages[i].ActivatePage();
+                else
+                    _pages[i].DeactivatePage();
+            }
+
+            _activeFirst = first;
+            _activeLast = last;
+            return;
+        }
+
         if (first == _activeFirst && last == _activeLast) return;
 
         for (var i = _activeFirst; i <= _activeLast; i++)
-            if ((i < first || i > last) && i < _pages.Count)
+            if ((i < first || i > last) && i >= 0 && i < _pages.Count)
                 _pages[i].DeactivatePage();
 
         for (var i = first; i <= last; i++)
@@ -379,7 +583,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             : 0;
         _scrollOffset = Math.Max(0, newOffset);
 
-        UpdateVisiblePages();
+        SyncVisiblePages(force: false);
         ScrollToOffsetRequested?.Invoke(_scrollOffset, CenteredHorizontalOffset());
     }
 
@@ -398,6 +602,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
         _tops = tops;
         _widestPage = widest;
+        _contentHeight = y;
     }
 
     /// <summary>
@@ -411,13 +616,17 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     private void CloseDocument()
     {
+        if (_document is not null)
+            _document.Changed -= OnDocumentChanged;
+
         foreach (var page in _pages)
             page.Shutdown();
 
         _activeFirst = -1;
         _activeLast = -2;
-        _images?.Dispose();
         _images = null;
+        _document?.Dispose();
+        _document = null;
     }
 
     public void Dispose() => CloseDocument();

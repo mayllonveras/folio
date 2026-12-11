@@ -1,0 +1,395 @@
+namespace Folio.Core;
+
+/// <summary>
+/// Documento PDF mantido em memória que aceita operações de edição, reabre o <see cref="PdfRenderer"/>
+/// com os novos bytes sem usar arquivos temporários e notifica quais páginas mudaram.
+/// </summary>
+public sealed class EditableDocument : IDisposable
+{
+    private readonly object _stateLock = new();
+    private readonly SemaphoreSlim _editGate = new(1, 1);
+
+    // Sempre alocado no heap de objetos fixados e nunca modificado após criado,
+    // podendo ser compartilhado com segurança com o PdfRenderer atual.
+    private byte[] _bytes;
+    private PdfRenderer? _renderer;
+    private string? _filePath;
+    private bool _hasUnsavedChanges;
+    private bool _disposed;
+
+    private EditableDocument(byte[] pinnedBytes, PdfRenderer renderer, string? filePath)
+    {
+        _bytes = pinnedBytes;
+        _renderer = renderer;
+        _filePath = filePath;
+    }
+
+    /// <summary>Disparado logo após uma edição ser aplicada ao estado do documento.</summary>
+    public event EventHandler<DocumentChangedEventArgs>? Changed;
+
+    /// <summary>Caminho de origem no disco, ou <c>null</c> se o documento foi aberto só a partir de bytes.</summary>
+    public string? FilePath
+    {
+        get { lock (_stateLock) return _filePath; }
+    }
+
+    /// <summary>Indica se houve edições desde a abertura ou desde a última chamada a <see cref="MarkSaved"/>.</summary>
+    public bool HasUnsavedChanges
+    {
+        get { lock (_stateLock) return _hasUnsavedChanges; }
+    }
+
+    /// <summary>Número atual de páginas.</summary>
+    public int PageCount => PageSizes.Count;
+
+    /// <summary>Tamanho atual de cada página em pontos.</summary>
+    public IReadOnlyList<PdfPageSize> PageSizes
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _renderer!.PageSizes;
+            }
+        }
+    }
+
+    /// <summary>Visão somente leitura dos bytes atuais do PDF em memória.</summary>
+    public ReadOnlyMemory<byte> CurrentBytes
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _bytes;
+            }
+        }
+    }
+
+    /// <summary>Abre um PDF do disco para edição em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.</summary>
+    public static EditableDocument Open(string path)
+    {
+        var pinned = PdfRenderer.ReadPinnedFile(path);
+        var renderer = PdfRenderer.OpenPinned(pinned);
+        return new EditableDocument(pinned, renderer, path);
+    }
+
+    /// <summary>Abre um PDF a partir de bytes já em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.</summary>
+    public static EditableDocument Open(ReadOnlySpan<byte> pdfBytes, string? filePath = null)
+    {
+        if (pdfBytes.IsEmpty)
+            throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
+
+        var pinned = PdfRenderer.PinCopy(pdfBytes);
+        var renderer = PdfRenderer.OpenPinned(pinned);
+        return new EditableDocument(pinned, renderer, filePath);
+    }
+
+    /// <summary>Renderiza a página <paramref name="pageIndex"/> usando o <see cref="PdfRenderer"/> atual.</summary>
+    public RenderedPage RenderPage(int pageIndex, double scale)
+    {
+        PdfRenderer renderer;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            renderer = _renderer!;
+        }
+
+        return renderer.Render(pageIndex, scale);
+    }
+
+    /// <summary>Abre um <see cref="PdfRenderer"/> independente a partir do estado atual em memória.</summary>
+    public PdfRenderer OpenRenderer()
+    {
+        byte[] bytes;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            bytes = _bytes;
+        }
+
+        return PdfRenderer.OpenPinned(bytes);
+    }
+
+    /// <summary>Marca o estado atual como salvo e opcionalmente atualiza <see cref="FilePath"/> (por exemplo, após Salvar como).</summary>
+    public void MarkSaved(string? newFilePath = null)
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _hasUnsavedChanges = false;
+            if (newFilePath is not null)
+                _filePath = newFilePath;
+        }
+    }
+
+    // ---- Operações de página integradas ----
+
+    /// <summary>Remove as páginas indicadas em memória e reabre o renderizador.</summary>
+    public DocumentChange RemovePages(IEnumerable<int> pageIndexes)
+    {
+        ArgumentNullException.ThrowIfNull(pageIndexes);
+        var indexes = pageIndexes.Distinct().OrderBy(i => i).ToArray();
+
+        return Apply((bytes, oldPageCount) =>
+        {
+            var updated = PdfOperations.RemovePages(bytes, indexes);
+            return (updated, DocumentChange.ForRemovedPages(oldPageCount, indexes));
+        });
+    }
+
+    /// <summary>Remove as páginas indicadas fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    public Task<DocumentChange> RemovePagesAsync(IEnumerable<int> pageIndexes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pageIndexes);
+        var indexes = pageIndexes.Distinct().OrderBy(i => i).ToArray();
+
+        return ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfOperations.RemovePages(bytes, indexes);
+            return (updated, DocumentChange.ForRemovedPages(oldPageCount, indexes));
+        }, markUnsaved: true, cancellationToken);
+    }
+
+    /// <summary>Insere uma página em branco em <paramref name="atIndex"/> com o tamanho da página vizinha.</summary>
+    public DocumentChange InsertBlankPage(int atIndex)
+        => Apply((bytes, oldPageCount) =>
+        {
+            var updated = PdfOperations.InsertBlankPage(bytes, atIndex);
+            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, insertedCount: 1));
+        });
+
+    /// <summary>Insere uma página em branco fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    public Task<DocumentChange> InsertBlankPageAsync(int atIndex, CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfOperations.InsertBlankPage(bytes, atIndex);
+            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, insertedCount: 1));
+        }, markUnsaved: true, cancellationToken);
+
+    /// <summary>Copia páginas de <paramref name="sourcePdfBytes"/> para a posição <paramref name="atIndex"/>.</summary>
+    public DocumentChange InsertPagesFrom(ReadOnlyMemory<byte> sourcePdfBytes, IEnumerable<int> sourcePageIndexes, int atIndex)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePageIndexes);
+        var indexes = sourcePageIndexes.ToArray();
+
+        return Apply((bytes, oldPageCount) =>
+        {
+            var updated = PdfOperations.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
+            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
+        });
+    }
+
+    /// <summary>Copia páginas de <paramref name="sourcePdfBytes"/> fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    public Task<DocumentChange> InsertPagesFromAsync(
+        ReadOnlyMemory<byte> sourcePdfBytes,
+        IEnumerable<int> sourcePageIndexes,
+        int atIndex,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePageIndexes);
+        var indexes = sourcePageIndexes.ToArray();
+
+        return ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfOperations.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
+            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
+        }, markUnsaved: true, cancellationToken);
+    }
+
+    /// <summary>Copia páginas do arquivo <paramref name="sourcePath"/> para a posição <paramref name="atIndex"/>.</summary>
+    public DocumentChange InsertPagesFrom(string sourcePath, IEnumerable<int> sourcePageIndexes, int atIndex)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePageIndexes);
+        var indexes = sourcePageIndexes.ToArray();
+
+        return Apply((bytes, oldPageCount) =>
+        {
+            var sourceBytes = ReadSourceBytes(sourcePath);
+            var updated = PdfOperations.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
+            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
+        });
+    }
+
+    /// <summary>Copia páginas do arquivo <paramref name="sourcePath"/> fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    public Task<DocumentChange> InsertPagesFromAsync(
+        string sourcePath,
+        IEnumerable<int> sourcePageIndexes,
+        int atIndex,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sourcePageIndexes);
+        var indexes = sourcePageIndexes.ToArray();
+
+        return ApplyAsync((bytes, oldPageCount) =>
+        {
+            var sourceBytes = ReadSourceBytes(sourcePath);
+            var updated = PdfOperations.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
+            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
+        }, markUnsaved: true, cancellationToken);
+    }
+
+    // ---- Ponto de extensão para operações futuras (girar, reordenar, anotar, desfazer/refazer) ----
+
+    /// <summary>
+    /// Aplica uma transformação arbitrária sobre os bytes atuais, reabre o <see cref="PdfRenderer"/>
+    /// com o resultado e dispara <see cref="Changed"/>. Se a operação ou a reabertura falhar,
+    /// o documento permanece inalterado.
+    /// </summary>
+    public DocumentChange Apply(
+        Func<ReadOnlyMemory<byte>, int, (byte[] NewBytes, DocumentChange Change)> edit,
+        bool markUnsaved = true)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+
+        _editGate.Wait();
+        try
+        {
+            var (snapshot, oldPageCount) = CaptureSnapshot();
+            var (pinnedBytes, newRenderer, change) = BuildNextState(snapshot, oldPageCount, edit);
+            var oldRenderer = Commit(pinnedBytes, newRenderer, markUnsaved);
+
+            try
+            {
+                Changed?.Invoke(this, new DocumentChangedEventArgs(change));
+            }
+            finally
+            {
+                oldRenderer.Dispose();
+            }
+
+            return change;
+        }
+        finally
+        {
+            _editGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Versão assíncrona de <see cref="Apply"/>: executa a edição e a abertura do novo renderizador
+    /// em segundo plano, aplica o estado e dispara <see cref="Changed"/> no contexto do chamador
+    /// (por exemplo, a thread da interface no WPF).
+    /// </summary>
+    public async Task<DocumentChange> ApplyAsync(
+        Func<ReadOnlyMemory<byte>, int, (byte[] NewBytes, DocumentChange Change)> edit,
+        bool markUnsaved = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+
+        await _editGate.WaitAsync(cancellationToken);
+        try
+        {
+            var (snapshot, oldPageCount) = CaptureSnapshot();
+            var (pinnedBytes, newRenderer, change) = await Task.Run(
+                () => BuildNextState(snapshot, oldPageCount, edit),
+                cancellationToken);
+
+            var oldRenderer = Commit(pinnedBytes, newRenderer, markUnsaved);
+            try
+            {
+                Changed?.Invoke(this, new DocumentChangedEventArgs(change));
+            }
+            finally
+            {
+                await Task.Run(oldRenderer.Dispose, CancellationToken.None);
+            }
+
+            return change;
+        }
+        finally
+        {
+            _editGate.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        PdfRenderer? renderer;
+        lock (_stateLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            renderer = _renderer;
+            _renderer = null;
+        }
+
+        renderer?.Dispose();
+    }
+
+    private (byte[] Snapshot, int PageCount) CaptureSnapshot()
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return (_bytes, _renderer!.PageCount);
+        }
+    }
+
+    private static (byte[] PinnedBytes, PdfRenderer Renderer, DocumentChange Change) BuildNextState(
+        byte[] snapshot,
+        int oldPageCount,
+        Func<ReadOnlyMemory<byte>, int, (byte[] NewBytes, DocumentChange Change)> edit)
+    {
+        var (rawBytes, change) = edit(snapshot, oldPageCount);
+        ArgumentNullException.ThrowIfNull(rawBytes);
+        ArgumentNullException.ThrowIfNull(change);
+
+        if (change.OldPageCount != oldPageCount)
+            throw new InvalidOperationException(
+                $"A alteração informou {change.OldPageCount} páginas anteriores, mas o documento tinha {oldPageCount}.");
+
+        var pinned = PdfRenderer.PinCopy(rawBytes);
+        var renderer = PdfRenderer.OpenPinned(pinned);
+
+        if (change.NewPageCount != renderer.PageCount)
+        {
+            renderer.Dispose();
+            throw new InvalidOperationException(
+                $"A alteração informou {change.NewPageCount} páginas novas, mas o PDF resultante tem {renderer.PageCount}.");
+        }
+
+        return (pinned, renderer, change);
+    }
+
+    private PdfRenderer Commit(byte[] pinnedBytes, PdfRenderer newRenderer, bool markUnsaved)
+    {
+        lock (_stateLock)
+        {
+            if (_disposed)
+            {
+                newRenderer.Dispose();
+                throw new ObjectDisposedException(nameof(EditableDocument));
+            }
+
+            var oldRenderer = _renderer!;
+            _bytes = pinnedBytes;
+            _renderer = newRenderer;
+            if (markUnsaved)
+                _hasUnsavedChanges = true;
+            return oldRenderer;
+        }
+    }
+
+    private static byte[] ReadSourceBytes(string path)
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(path);
+            if (bytes.Length == 0)
+                throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
+            return bytes;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new PdfOpenException(PdfOpenFailure.Unreadable, "O arquivo não foi encontrado.", ex);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new PdfOpenException(PdfOpenFailure.Unreadable, $"Não foi possível ler o arquivo: {ex.Message}", ex);
+        }
+    }
+}

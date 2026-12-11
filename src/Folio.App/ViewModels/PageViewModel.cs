@@ -30,6 +30,10 @@ public sealed class PageViewModel : ObservableObject
     private readonly IPageImageProvider _provider;
     private readonly ImageSlot _pageSlot;
     private readonly ImageSlot _thumbnailSlot;
+    private int _index;
+    private double _widthPoints;
+    private double _heightPoints;
+    private double _thumbnailHeight;
     private double _zoom = 1.0;
     private double _displayWidth;
     private double _displayHeight;
@@ -38,11 +42,11 @@ public sealed class PageViewModel : ObservableObject
 
     public PageViewModel(int index, PdfPageSize size, IPageImageProvider provider)
     {
-        Index = index;
-        WidthPoints = size.Width;
-        HeightPoints = size.Height;
+        _index = index;
+        _widthPoints = size.Width;
+        _heightPoints = size.Height;
         _provider = provider;
-        ThumbnailHeight = ThumbnailWidth * size.Height / size.Width;
+        _thumbnailHeight = ThumbnailWidth * size.Height / size.Width;
 
         _pageSlot = new ImageSlot(this,
             () => _zoom * DipPerPoint * _provider.DpiScale,
@@ -55,18 +59,18 @@ public sealed class PageViewModel : ObservableObject
     }
 
     /// <summary>Posição da página (a partir de zero).</summary>
-    public int Index { get; }
+    public int Index => _index;
 
     /// <summary>Número exibido ao usuário (a partir de 1).</summary>
-    public int Number => Index + 1;
+    public int Number => _index + 1;
 
-    public double WidthPoints { get; }
-    public double HeightPoints { get; }
+    public double WidthPoints { get => _widthPoints; private set => Set(ref _widthPoints, value); }
+    public double HeightPoints { get => _heightPoints; private set => Set(ref _heightPoints, value); }
 
     /// <summary>Largura da miniatura (propriedade de instância, para poder ser usada em bindings).</summary>
     public double ThumbnailWidthDip => ThumbnailWidth;
 
-    public double ThumbnailHeight { get; }
+    public double ThumbnailHeight { get => _thumbnailHeight; private set => Set(ref _thumbnailHeight, value); }
 
     /// <summary>Largura da página na tela com o zoom atual, em unidades independentes de dispositivo.</summary>
     public double DisplayWidth { get => _displayWidth; private set => Set(ref _displayWidth, value); }
@@ -89,6 +93,42 @@ public sealed class PageViewModel : ObservableObject
         _pageSlot.Refresh(delayMilliseconds: 150);
     }
 
+    /// <summary>
+    /// Atualiza apenas a posição da página após inserções, remoções ou reordenação.
+    /// Imagens já renderizadas são preservadas sem re-renderizar.
+    /// </summary>
+    public void SetIndex(int newIndex)
+    {
+        if (newIndex == _index) return;
+
+        _index = newIndex;
+        Raise(nameof(Index));
+        Raise(nameof(Number));
+
+        _pageSlot.OnIndexChanged();
+        _thumbnailSlot.OnIndexChanged();
+    }
+
+    /// <summary>Atualiza posição, dimensões e força a re-renderização quando o conteúdo ou a rotação da página mudou.</summary>
+    public void UpdatePage(int newIndex, PdfPageSize size, double zoom)
+    {
+        if (newIndex != _index)
+        {
+            _index = newIndex;
+            Raise(nameof(Index));
+            Raise(nameof(Number));
+        }
+
+        WidthPoints = size.Width;
+        HeightPoints = size.Height;
+        ThumbnailHeight = ThumbnailWidth * size.Height / size.Width;
+        _zoom = zoom;
+        DisplayWidth = WidthPoints * zoom * DipPerPoint;
+        DisplayHeight = HeightPoints * zoom * DipPerPoint;
+
+        InvalidateImages();
+    }
+
     public void ActivatePage() => _pageSlot.Activate();
     public void DeactivatePage() => _pageSlot.Deactivate();
     public void ActivateThumbnail() => _thumbnailSlot.Activate();
@@ -101,7 +141,14 @@ public sealed class PageViewModel : ObservableObject
         _thumbnailSlot.Refresh(0);
     }
 
-    /// <summary>Cancela tudo e libera as imagens. Chamado quando o documento é fechado.</summary>
+    /// <summary>Invalida as imagens em cache desta página e re-renderiza imediatamente o que estiver ativo.</summary>
+    public void InvalidateImages()
+    {
+        _pageSlot.Invalidate();
+        _thumbnailSlot.Invalidate();
+    }
+
+    /// <summary>Cancela tudo e libera as imagens. Chamado quando o documento é fechado ou a página é removida.</summary>
     public void Shutdown()
     {
         _pageSlot.Deactivate();
@@ -128,12 +175,22 @@ public sealed class PageViewModel : ObservableObject
 
         public void Activate()
         {
+            if (_active)
+            {
+                if (!_hasImage && _cts is null)
+                    Refresh(0);
+                return;
+            }
+
             _active = true;
             Refresh(0);
         }
 
         public void Deactivate()
         {
+            if (!_active && _cts is null && !_hasImage)
+                return;
+
             _active = false;
             _cts?.Cancel();
             _cts = null;
@@ -146,6 +203,29 @@ public sealed class PageViewModel : ObservableObject
         {
             if (_active)
                 _ = RunAsync(delayMilliseconds);
+        }
+
+        public void Invalidate()
+        {
+            _cts?.Cancel();
+            _cts = null;
+            _hasImage = false;
+            _renderedScale = 0;
+
+            if (_active)
+                Refresh(0);
+        }
+
+        public void OnIndexChanged()
+        {
+            // Se já temos o bitmap pronto, o conteúdo da página não mudou. Só reinicia uma
+            // renderização ainda pendente que possa ter capturado o índice anterior.
+            if (_active && !_hasImage && _cts is not null)
+            {
+                _cts.Cancel();
+                _cts = null;
+                Refresh(0);
+            }
         }
 
         private async Task RunAsync(int delayMilliseconds)
@@ -181,6 +261,11 @@ public sealed class PageViewModel : ObservableObject
             catch (Exception ex)
             {
                 Debug.WriteLine($"Falha ao renderizar a página {_owner.Number}: {ex}");
+            }
+            finally
+            {
+                if (ReferenceEquals(_cts, cts))
+                    _cts = null;
             }
         }
     }

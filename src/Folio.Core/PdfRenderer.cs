@@ -43,8 +43,24 @@ public sealed class PdfRenderer : IDisposable
     /// <summary>Tamanho de cada página em pontos.</summary>
     public IReadOnlyList<PdfPageSize> PageSizes { get; }
 
-    /// <summary>Abre o PDF. Lança <see cref="PdfOpenException"/>, com mensagem em português, se não for possível.</summary>
+    /// <summary>Abre o PDF a partir de um arquivo. Lança <see cref="PdfOpenException"/>, com mensagem em português, se não for possível.</summary>
     public static PdfRenderer Open(string path)
+        => OpenPinned(ReadPinnedFile(path));
+
+    /// <summary>
+    /// Abre o PDF a partir dos bytes em memória. Os dados são copiados para um buffer fixo
+    /// gerenciado por esta instância. Lança <see cref="PdfOpenException"/> se não for possível abrir.
+    /// </summary>
+    public static PdfRenderer Open(ReadOnlySpan<byte> pdfBytes)
+    {
+        if (pdfBytes.IsEmpty)
+            throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
+
+        return OpenPinned(PinCopy(pdfBytes));
+    }
+
+    /// <summary>Lê o arquivo inteiro diretamente num array do heap de objetos fixados.</summary>
+    internal static byte[] ReadPinnedFile(string path)
     {
         byte[] bytes;
         try
@@ -71,8 +87,27 @@ public sealed class PdfRenderer : IDisposable
         if (bytes.Length == 0)
             throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
 
-        var (document, sizes) = PdfiumThread.Run(() => LoadDocument(bytes));
-        return new PdfRenderer(bytes, document, sizes);
+        return bytes;
+    }
+
+    /// <summary>Copia os bytes para um novo array no heap de objetos fixados.</summary>
+    internal static byte[] PinCopy(ReadOnlySpan<byte> data)
+    {
+        var pinned = GC.AllocateUninitializedArray<byte>(data.Length, pinned: true);
+        data.CopyTo(pinned);
+        return pinned;
+    }
+
+    /// <summary>
+    /// Abre o PDF usando um array já alocado com <c>pinned: true</c> que não será mais modificado.
+    /// </summary>
+    internal static PdfRenderer OpenPinned(byte[] pinnedBytes)
+    {
+        if (pinnedBytes.Length == 0)
+            throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
+
+        var (document, sizes) = PdfiumThread.Run(() => LoadDocument(pinnedBytes));
+        return new PdfRenderer(pinnedBytes, document, sizes);
     }
 
     /// <summary>
