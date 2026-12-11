@@ -186,7 +186,8 @@ public sealed class PdfAnnotationsTests
         if (string.IsNullOrEmpty(folder)) return;
 
         // Texto preto de verdade no conteúdo da página, para ver que o destaque não o encobre. Escrito direto como
-        // fluxo de conteúdo porque o XGraphics do PDFsharp exige configurar um resolvedor de fontes.
+        // fluxo de conteúdo porque o XGraphics do PDFsharp exige configurar um resolvedor de fontes. Confira à mão
+        // que o texto aparece: este teste não verifica a amostra.
         var document = new PdfDocument();
         var page = document.AddPage();
         var top = page.Height.Point;
@@ -199,8 +200,13 @@ public sealed class PdfAnnotationsTests
         var fonts = new PdfDictionary(document);
         fonts.Elements.SetReference("/F1", font);
         page.Resources.Elements["/Font"] = fonts;
-        page.Contents.CreateSingleContent().Stream!.Value = System.Text.Encoding.ASCII.GetBytes(
-            $"BT /F1 16 Tf 74 {(top - 78).ToString(System.Globalization.CultureInfo.InvariantCulture)} Td (Texto original da pagina, sob o destaque) Tj ET");
+        // O fluxo é montado à mão e ligado direto em /Contents: o conteúdo criado por page.Contents.CreateSingleContent()
+        // era descartado ao salvar (a página saía com /Contents vazio).
+        var content = new PdfDictionary(document);
+        content.CreateStream(System.Text.Encoding.ASCII.GetBytes(
+            $"BT /F1 16 Tf 74 {(top - 78).ToString(System.Globalization.CultureInfo.InvariantCulture)} Td (Texto original da pagina, sob o destaque) Tj ET"));
+        document.Internals.AddObject(content);
+        page.Elements.SetReference("/Contents", content);
         using var stream = new MemoryStream();
         document.Save(stream, closeStream: false);
 
