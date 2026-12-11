@@ -79,6 +79,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         DeleteSelectedAnnotationCommand = new RelayCommand(
             () => _ = DeleteSelectedAnnotationAsync(),
             () => HasSelectedAnnotation && !_isBusy);
+        RemoveSelectedPagesCommand = new RelayCommand(
+            () => _ = RemoveSelectedPagesAsync(),
+            () => CanRemoveSelectedPages);
         ZoomInCommand = new RelayCommand(ZoomIn, () => HasDocument);
         ZoomOutCommand = new RelayCommand(ZoomOut, () => HasDocument);
         ActualSizeCommand = new RelayCommand(() => SetZoom(1.0), () => HasDocument);
@@ -96,6 +99,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand TextToolCommand { get; }
     public ICommand EditSelectedAnnotationCommand { get; }
     public ICommand DeleteSelectedAnnotationCommand { get; }
+    public ICommand RemoveSelectedPagesCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
     public ICommand ActualSizeCommand { get; }
@@ -337,6 +341,88 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public void GoToLastPage() => GoToPage(_pages.Count - 1);
 
     public string PageIndicator => HasDocument ? $"Página {_currentPageIndex + 1} de {_pages.Count}" : "";
+
+    /// <summary>Quantidade de páginas selecionadas na barra de miniaturas.</summary>
+    public int SelectedPageCount
+    {
+        get
+        {
+            var count = 0;
+            for (var i = 0; i < _pages.Count; i++)
+            {
+                if (_pages[i].IsSelected) count++;
+            }
+
+            return count;
+        }
+    }
+
+    /// <summary>Verdadeiro quando há pelo menos uma página selecionada e ainda restará ao menos uma no documento.</summary>
+    public bool CanRemoveSelectedPages
+    {
+        get
+        {
+            if (!HasDocument || _isBusy) return false;
+            var selected = SelectedPageCount;
+            return selected > 0 && selected < _pages.Count;
+        }
+    }
+
+    /// <summary>
+    /// Remove as páginas selecionadas nas miniaturas, mantendo pelo menos uma página no documento,
+    /// e passa a seleção e a página atual para a vizinha.
+    /// </summary>
+    public async Task<bool> RemoveSelectedPagesAsync()
+    {
+        if (_document is null || _isBusy) return false;
+
+        var toRemove = new List<int>();
+        for (var i = 0; i < _pages.Count; i++)
+        {
+            if (_pages[i].IsSelected)
+                toRemove.Add(i);
+        }
+
+        if (toRemove.Count == 0) return false;
+
+        if (toRemove.Count >= _pages.Count)
+        {
+            ErrorOccurred?.Invoke("Não é possível remover todas as páginas do documento.");
+            return false;
+        }
+
+        if (_selectedAnnotation is not null && toRemove.Contains(_selectedAnnotation.PageIndex))
+            SelectAnnotation(null);
+        if (_activeEditor is not null && toRemove.Contains(_activeEditor.PageIndex))
+            CloseActiveEditorUi();
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await _document.RemovePagesAsync(toRemove);
+
+            if (_pages.Count > 0)
+            {
+                var neighborIndex = Math.Clamp(toRemove[0], 0, _pages.Count - 1);
+                _pages[neighborIndex].IsSelected = true;
+                GoToPage(neighborIndex);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            var reason = ex is PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível remover as páginas.\n\n{reason}");
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
 
     // ---- IPageImageProvider ----
 

@@ -107,7 +107,7 @@ script o renomeia. O `abrir-folio.bat` só atualiza, compila em Release e abre o
 ### Atalhos
 
 Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+P imprimir (Esc cancela) · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
-Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação selecionada · arrastar um PDF para a janela abre.
+Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação ou páginas selecionadas · arrastar um PDF para a janela abre.
 
 ## Arquitetura e boas práticas
 

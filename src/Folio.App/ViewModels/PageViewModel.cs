@@ -40,6 +40,7 @@ public sealed class PageViewModel : ObservableObject
     private double _displayHeight;
     private ImageSource? _image;
     private ImageSource? _thumbnail;
+    private bool _isSelected;
     private ActiveTextEditorViewModel? _activeEditor;
 
     public PageViewModel(int index, PdfPageSize size, IPageImageProvider provider)
@@ -85,6 +86,13 @@ public sealed class PageViewModel : ObservableObject
     public ImageSource? Image { get => _image; private set => Set(ref _image, value); }
 
     public ImageSource? Thumbnail { get => _thumbnail; private set => Set(ref _thumbnail, value); }
+
+    /// <summary>Indica se a página está selecionada na barra de miniaturas (independente da página atual).</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => Set(ref _isSelected, value);
+    }
 
     /// <summary>Anotações de texto livre desta página, posicionadas em coordenadas visuais.</summary>
     public ObservableCollection<TextAnnotationViewModel> Annotations { get; } = new();
