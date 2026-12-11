@@ -36,12 +36,14 @@ public partial class MainWindow : Window
         _viewModel.ImportPagesPicker = PickImportPages;
         _viewModel.SaveFilePicker = PickSaveFile;
         _viewModel.UnsavedChangesPrompt = ConfirmUnsavedChanges;
+        _viewModel.CloseWindowPrompt = ConfirmCloseWindow;
         _viewModel.PrintHandler = PrintAsync;
         _viewModel.ErrorOccurred += ShowError;
         _viewModel.ScrollToOffsetRequested += OnScrollToOffsetRequested;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
         AddKeyBinding(_viewModel.OpenCommand, Key.O);
+        AddKeyBinding(_viewModel.CloseActiveTabCommand, Key.W);
         AddKeyBinding(_viewModel.SaveCommand, Key.S);
         AddKeyBinding(_viewModel.SaveAsCommand, Key.S, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.PrintCommand, Key.P);
@@ -66,6 +68,22 @@ public partial class MainWindow : Window
 
     private void AddKeyBinding(ICommand command, Key key, ModifierKeys modifiers = ModifierKeys.Control)
         => InputBindings.Add(new KeyBinding(command, key, modifiers));
+
+    private void TabItem_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: DocumentTabViewModel tab }) return;
+
+        if (e.ChangedButton == MouseButton.Left)
+        {
+            _viewModel.ActiveTab = tab;
+            e.Handled = true;
+        }
+        else if (e.ChangedButton == MouseButton.Middle)
+        {
+            _ = _viewModel.CloseTabAsync(tab);
+            e.Handled = true;
+        }
+    }
 
     private void OpenButtonMenu_Click(object sender, RoutedEventArgs e)
     {
@@ -94,7 +112,8 @@ public partial class MainWindow : Window
         base.OnClosing(e);
         if (_allowClose) return;
 
-        if (!_viewModel.HasUnsavedChanges && !_viewModel.IsBusy) return;
+        var needsPrompt = _viewModel.Tabs.Count > 1 || _viewModel.HasUnsavedChanges;
+        if (!needsPrompt && !_viewModel.IsBusy) return;
 
         // Cancela o fechamento síncrono para poder confirmar e salvar em segundo plano sem travar a janela.
         e.Cancel = true;
@@ -188,6 +207,9 @@ public partial class MainWindow : Window
 
     private UnsavedChangesChoice ConfirmUnsavedChanges(string documentName)
         => UnsavedChangesDialog.Show(this, documentName);
+
+    private CloseWindowChoice ConfirmCloseWindow(int tabCount)
+        => CloseWindowDialog.Show(this, tabCount);
 
     private void ShowError(string message)
         => MessageBox.Show(this, message, "Folio", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -647,8 +669,8 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        // Depois de abrir um documento, o teclado (PageUp/PageDown, setas, Home/End) passa a rolar as páginas.
-        if (e.PropertyName == nameof(MainViewModel.FilePath))
+        // Depois de abrir ou trocar de aba, o teclado (PageUp/PageDown, setas, Home/End) passa a rolar as páginas.
+        if (e.PropertyName == nameof(MainViewModel.ActiveTab) && _viewModel.HasDocument)
             Dispatcher.BeginInvoke(() => PageScroller.Focus(), System.Windows.Threading.DispatcherPriority.Loaded);
 
         // Mantém a miniatura da página atual visível na barra lateral enquanto o usuário rola.

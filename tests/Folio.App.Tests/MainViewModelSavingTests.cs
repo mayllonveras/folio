@@ -264,63 +264,61 @@ public sealed class MainViewModelSavingTests : IDisposable
         Assert.Equal(3, vm.Pages.Count);
     }
 
-    // ---- Confirmação ao abrir outro documento ----
+    // ---- Confirmação ao fechar aba ----
 
     [Fact]
-    public async Task OpenAsync_WithUnsavedChanges_WhenCanceled_KeepsCurrentDocument()
+    public async Task CloseTabAsync_WithUnsavedChanges_WhenCanceled_KeepsTabOpen()
     {
         var (vm, document, firstPath) = Open("primeiro.pdf", pages: 2);
-        var secondPath = _pdfs.CreateDistinct("segundo.pdf", 4);
         await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Cancel;
 
-        await vm.OpenAsync(secondPath);
+        var closed = await vm.CloseTabAsync(vm.ActiveTab!);
 
+        Assert.False(closed);
+        Assert.Single(vm.Tabs);
         Assert.Equal(firstPath, vm.FilePath);
         Assert.Equal(3, vm.Pages.Count);
         Assert.True(vm.HasUnsavedChanges);
     }
 
     [Fact]
-    public async Task OpenAsync_WithUnsavedChanges_WhenSave_SavesFirstAndOpensNewDocument()
+    public async Task CloseTabAsync_WithUnsavedChanges_WhenSave_SavesFirstAndClosesTab()
     {
         var (vm, document, firstPath) = Open("primeiro-salvar.pdf", pages: 2);
-        var secondPath = _pdfs.CreateDistinct("segundo-abrir.pdf", 4);
         await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Save;
 
-        await vm.OpenAsync(secondPath);
+        var closed = await vm.CloseTabAsync(vm.ActiveTab!);
 
-        Assert.Equal(secondPath, vm.FilePath);
-        Assert.Equal(4, vm.Pages.Count);
-        Assert.False(vm.HasUnsavedChanges);
+        Assert.True(closed);
+        Assert.Empty(vm.Tabs);
+        Assert.False(vm.HasDocument);
 
         using var reopenedFirst = EditableDocument.Open(firstPath);
         Assert.Equal(3, reopenedFirst.PageCount);
     }
 
     [Fact]
-    public async Task OpenAsync_WithUnsavedChanges_WhenDiscard_ReplacesDocumentWithoutSavingOriginal()
+    public async Task CloseTabAsync_WithUnsavedChanges_WhenDiscard_ClosesTabWithoutSavingOriginal()
     {
         var (vm, document, firstPath) = Open("primeiro-descartar.pdf", pages: 2);
         var originalBytes = File.ReadAllBytes(firstPath);
-        var secondPath = _pdfs.CreateDistinct("segundo-descartar.pdf", 4);
         await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Discard;
 
-        await vm.OpenAsync(secondPath);
+        var closed = await vm.CloseTabAsync(vm.ActiveTab!);
 
-        Assert.Equal(secondPath, vm.FilePath);
-        Assert.Equal(4, vm.Pages.Count);
-        Assert.False(vm.HasUnsavedChanges);
+        Assert.True(closed);
+        Assert.Empty(vm.Tabs);
+        Assert.False(vm.HasDocument);
         Assert.Equal(originalBytes, File.ReadAllBytes(firstPath));
     }
 
     [Fact]
-    public async Task OpenAsync_WithUnsavedChanges_WhenSaveFails_KeepsCurrentDocument()
+    public async Task CloseTabAsync_WithUnsavedChanges_WhenSaveFails_KeepsTabOpen()
     {
         var (vm, document, firstPath) = Open("primeiro-readonly.pdf", pages: 2);
-        var secondPath = _pdfs.CreateDistinct("segundo-nao-abre.pdf", 4);
         await document.InsertBlankPageAsync(0);
         MarkReadOnly(firstPath);
 
@@ -328,19 +326,20 @@ public sealed class MainViewModelSavingTests : IDisposable
         vm.ErrorOccurred += msg => error = msg;
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Save;
 
-        await vm.OpenAsync(secondPath);
+        var closed = await vm.CloseTabAsync(vm.ActiveTab!);
 
+        Assert.False(closed);
         Assert.NotNull(error);
+        Assert.Single(vm.Tabs);
         Assert.Equal(firstPath, vm.FilePath);
         Assert.Equal(3, vm.Pages.Count);
         Assert.True(vm.HasUnsavedChanges);
     }
 
     [Fact]
-    public async Task OpenAsync_WhenNoUnsavedChanges_DoesNotPrompt()
+    public async Task CloseTabAsync_WhenNoUnsavedChanges_DoesNotPrompt()
     {
         var (vm, _, _) = Open("limpo-a.pdf", pages: 2);
-        var secondPath = _pdfs.CreateDistinct("limpo-b.pdf", 4);
         var prompted = false;
         vm.UnsavedChangesPrompt = _ =>
         {
@@ -348,10 +347,10 @@ public sealed class MainViewModelSavingTests : IDisposable
             return UnsavedChangesChoice.Cancel;
         };
 
-        await vm.OpenAsync(secondPath);
+        var closed = await vm.CloseTabAsync(vm.ActiveTab!);
 
+        Assert.True(closed);
         Assert.False(prompted);
-        Assert.Equal(secondPath, vm.FilePath);
-        Assert.Equal(4, vm.Pages.Count);
+        Assert.Empty(vm.Tabs);
     }
 }
