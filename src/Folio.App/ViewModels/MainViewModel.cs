@@ -954,55 +954,13 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         if (_document is null) return;
 
         var newSizes = _document.PageSizes;
-        var modifiedSet = change.ModifiedIndexes.Count > 0 ? new HashSet<int>(change.ModifiedIndexes) : null;
 
         // Evita que ajustes intermediários da seleção da ListBox durante a mutação da coleção
         // disparem rolagens indesejadas.
         _updatingCurrentFromScroll = true;
         try
         {
-            if (change.InsertedIndexes.Count == 0
-                && change.ModifiedIndexes.Count == 0
-                && change.RemovedIndexes.Count > 0
-                && IsOrderPreserving(change.NewToOldPageMap))
-            {
-                for (var i = change.RemovedIndexes.Count - 1; i >= 0; i--)
-                {
-                    var oldIndex = change.RemovedIndexes[i];
-                    _pages[oldIndex].Shutdown();
-                    _pages.RemoveAt(oldIndex);
-                }
-
-                for (var i = 0; i < _pages.Count; i++)
-                    _pages[i].SetIndex(i);
-            }
-            else if (change.RemovedIndexes.Count == 0
-                     && change.ModifiedIndexes.Count == 0
-                     && change.InsertedIndexes.Count > 0
-                     && IsOrderPreserving(change.NewToOldPageMap))
-            {
-                foreach (var insertIndex in change.InsertedIndexes)
-                {
-                    var page = new PageViewModel(insertIndex, newSizes[insertIndex], this);
-                    page.ApplyZoom(_zoom);
-                    _pages.Insert(insertIndex, page);
-                }
-
-                for (var i = 0; i < _pages.Count; i++)
-                    _pages[i].SetIndex(i);
-            }
-            else if (change.RemovedIndexes.Count == 0
-                     && change.InsertedIndexes.Count == 0
-                     && IsIdentityMap(change.NewToOldPageMap))
-            {
-                foreach (var modifiedIndex in change.ModifiedIndexes)
-                    _pages[modifiedIndex].UpdatePage(modifiedIndex, newSizes[modifiedIndex], _zoom);
-            }
-            else
-            {
-                ReconcilePages(change, newSizes, modifiedSet);
-            }
-
+            ReconcilePages(change, newSizes);
             Relayout();
 
             if (_viewportHeight > 0)
@@ -1032,23 +990,20 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         ScrollToOffsetRequested?.Invoke(_scrollOffset, null);
     }
 
-    private void ReconcilePages(
-        DocumentChange change,
-        IReadOnlyList<PdfPageSize> newSizes,
-        HashSet<int>? modifiedSet)
+    private void ReconcilePages(DocumentChange change, IReadOnlyList<PdfPageSize> newSizes)
     {
         var oldPages = _pages.ToArray();
-        foreach (var oldIndex in change.RemovedIndexes)
-            oldPages[oldIndex].Shutdown();
+        var modifiedSet = change.ModifiedIndexes.Count > 0 ? new HashSet<int>(change.ModifiedIndexes) : null;
 
         var target = new PageViewModel[newSizes.Count];
-        var keep = new HashSet<PageViewModel>(newSizes.Count);
+        var kept = new bool[oldPages.Length];
         for (var i = 0; i < newSizes.Count; i++)
         {
             var oldIndex = change.NewToOldPageMap[i];
             PageViewModel vm;
             if (oldIndex >= 0)
             {
+                kept[oldIndex] = true;
                 vm = oldPages[oldIndex];
                 if (modifiedSet is not null && modifiedSet.Contains(i))
                     vm.UpdatePage(i, newSizes[i], _zoom);
@@ -1062,19 +1017,29 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             }
 
             target[i] = vm;
-            keep.Add(vm);
         }
 
-        for (var i = _pages.Count - 1; i >= 0; i--)
+        for (var i = oldPages.Length - 1; i >= 0; i--)
         {
-            if (!keep.Contains(_pages[i]))
+            if (!kept[i])
+            {
+                oldPages[i].Shutdown();
                 _pages.RemoveAt(i);
+            }
         }
 
+        // Páginas novas (oldIndex < 0) entram direto sem busca; _pages.IndexOf só roda se alguma página
+        // existente estiver fora de ordem (evita O(n²) em inserções grandes e substituições completas).
         for (var i = 0; i < target.Length; i++)
         {
             if (i < _pages.Count && ReferenceEquals(_pages[i], target[i]))
                 continue;
+
+            if (change.NewToOldPageMap[i] < 0)
+            {
+                _pages.Insert(i, target[i]);
+                continue;
+            }
 
             var existingIndex = _pages.IndexOf(target[i]);
             if (existingIndex >= 0)
@@ -1082,31 +1047,6 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             else
                 _pages.Insert(i, target[i]);
         }
-    }
-
-    private static bool IsOrderPreserving(IReadOnlyList<int> map)
-    {
-        var previous = -1;
-        for (var i = 0; i < map.Count; i++)
-        {
-            var oldIndex = map[i];
-            if (oldIndex < 0) continue;
-            if (oldIndex <= previous) return false;
-            previous = oldIndex;
-        }
-
-        return true;
-    }
-
-    private static bool IsIdentityMap(IReadOnlyList<int> map)
-    {
-        for (var i = 0; i < map.Count; i++)
-        {
-            if (map[i] != i)
-                return false;
-        }
-
-        return true;
     }
 
     // ---- Área visível ----

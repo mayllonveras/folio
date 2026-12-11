@@ -123,8 +123,6 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
 
-A issue #42 ainda vai simplificar o `MainViewModel`; ao concluí-la, atualize esta tabela.
-
 ### Princípios
 
 - **Duas camadas, sem cerimônia.** `Folio.Core` (sem UI) e `Folio.App` (WPF/MVVM sem bibliotecas). Sem Clean
