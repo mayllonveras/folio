@@ -75,6 +75,8 @@ public partial class MainWindow : Window
         var path = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(File.Exists);
         if (path is not null)
             await _viewModel.OpenAsync(path);
+        else
+            await _viewModel.LoadRecentThumbnailsAsync();
     }
 
     protected override async void OnClosing(CancelEventArgs e)

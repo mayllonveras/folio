@@ -392,9 +392,11 @@
                 </ScrollViewer>
 
                 <!-- Tela inicial, enquanto não há documento -->
-                <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <StackPanel.Style>
-                        <Style TargetType="StackPanel">
+                <ScrollViewer x:Name="EmptyState"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer.Style>
+                        <Style TargetType="ScrollViewer">
                             <Setter Property="Visibility" Value="Visible"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding HasDocument}" Value="True">
@@ -402,17 +404,171 @@
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </StackPanel.Style>
-                    <Image Source="/Assets/Folio.png" Width="96" Height="96" HorizontalAlignment="Center"
-                           RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Margin="0,16,0,0" FontSize="22" HorizontalAlignment="Center" Text="Folio"/>
-                    <TextBlock Margin="0,6,0,16" HorizontalAlignment="Center"
-                               Foreground="{StaticResource SubtleTextBrush}"
-                               Text="Arraste um PDF para cá ou use Ctrl+O"/>
-                    <Button HorizontalAlignment="Center" Style="{StaticResource ToolbarButton}"
-                            Command="{Binding OpenCommand}" Content="Abrir PDF…"
-                            Background="{StaticResource ToolbarBrush}"/>
-                </StackPanel>
+                    </ScrollViewer.Style>
+
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="32,28">
+                        <Image Source="/Assets/Folio.png" Width="88" Height="88" HorizontalAlignment="Center"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <TextBlock Margin="0,14,0,0" FontSize="22" HorizontalAlignment="Center" Text="Folio"/>
+                        <TextBlock Margin="0,6,0,16" HorizontalAlignment="Center"
+                                   Foreground="{StaticResource SubtleTextBrush}"
+                                   Text="Arraste um PDF para cá ou use Ctrl+O"/>
+                        <Button HorizontalAlignment="Center" Style="{StaticResource ToolbarButton}"
+                                Command="{Binding OpenCommand}"
+                                Background="{StaticResource ToolbarBrush}"
+                                Padding="14,7">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8E5;"/>
+                                <TextBlock Margin="8,0,0,0" Text="Abrir PDF…"/>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Arquivos recentes -->
+                        <StackPanel Margin="0,28,0,0" MaxWidth="720"
+                                    Visibility="{Binding HasRecentFiles, Converter={StaticResource BoolToVisibility}}">
+                            <DockPanel Margin="8,0,8,8">
+                                <TextBlock Text="Recentes" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{StaticResource SubtleTextBrush}"
+                                           VerticalAlignment="Center"/>
+                                <Button DockPanel.Dock="Right"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource ToolbarButton}"
+                                        Command="{Binding ClearRecentFilesCommand}"
+                                        Content="Limpar"
+                                        Padding="8,3" Margin="0"
+                                        FontSize="12"
+                                        Foreground="{StaticResource SubtleTextBrush}"
+                                        ToolTip="Limpar lista de arquivos recentes"/>
+                            </DockPanel>
+
+                            <ItemsControl ItemsSource="{Binding RecentFiles}" Focusable="False">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center"/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid x:Name="RecentCardRoot" Width="156" Margin="8" ToolTip="{Binding FilePath}">
+                                            <Button Command="{Binding DataContext.OpenRecentCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"
+                                                    Cursor="Hand" Focusable="False">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border x:Name="Card"
+                                                                Background="{StaticResource ToolbarBrush}"
+                                                                BorderBrush="{StaticResource DividerBrush}"
+                                                                BorderThickness="1"
+                                                                CornerRadius="8"
+                                                                Padding="10,12,10,10">
+                                                            <ContentPresenter/>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="Card" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                                <Setter TargetName="Card" Property="BorderBrush" Value="#B6C2D2"/>
+                                                            </Trigger>
+                                                            <Trigger Property="IsPressed" Value="True">
+                                                                <Setter TargetName="Card" Property="Background" Value="{StaticResource PressedBrush}"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+
+                                                <StackPanel>
+                                                    <Grid Height="148" Margin="0,0,0,8">
+                                                        <Border Width="104" Height="138"
+                                                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                Background="White"
+                                                                BorderBrush="{StaticResource PageBorderBrush}"
+                                                                BorderThickness="1" CornerRadius="2">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding HasThumbnail}" Value="True">
+                                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8A5;"
+                                                                       FontSize="26" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                       Foreground="{StaticResource SubtleTextBrush}"/>
+                                                        </Border>
+
+                                                        <Border HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                Background="White"
+                                                                BorderBrush="{StaticResource PageBorderBrush}"
+                                                                BorderThickness="1"
+                                                                Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVisibility}}">
+                                                            <Border.Effect>
+                                                                <DropShadowEffect BlurRadius="6" ShadowDepth="1" Opacity="0.12" Color="#000000"/>
+                                                            </Border.Effect>
+                                                            <Image Source="{Binding Thumbnail}"
+                                                                   MaxWidth="128" MaxHeight="144"
+                                                                   Stretch="Uniform"
+                                                                   RenderOptions.BitmapScalingMode="Fant"/>
+                                                        </Border>
+                                                    </Grid>
+
+                                                    <TextBlock Text="{Binding FileName}"
+                                                               FontSize="12" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               TextAlignment="Center"
+                                                               HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding Subtitle}"
+                                                               Margin="0,2,0,0"
+                                                               FontSize="11"
+                                                               Foreground="{StaticResource SubtleTextBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               TextAlignment="Center"
+                                                               HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Button Command="{Binding DataContext.RemoveRecentCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                    Margin="0,5,5,0" Width="22" Height="22"
+                                                    Cursor="Hand" Focusable="False"
+                                                    ToolTip="Remover dos recentes">
+                                                <Button.Style>
+                                                    <Style TargetType="Button">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Setter Property="Template">
+                                                            <Setter.Value>
+                                                                <ControlTemplate TargetType="Button">
+                                                                    <Border x:Name="Badge" CornerRadius="11" Background="#E6FAFAFA"
+                                                                            BorderBrush="{StaticResource DividerBrush}" BorderThickness="1">
+                                                                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE711;"
+                                                                                   FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                                   Foreground="{StaticResource SubtleTextBrush}"/>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="Badge" Property="Background" Value="{StaticResource PressedBrush}"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsMouseOver, ElementName=RecentCardRoot}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </Grid>
 
             <!-- Botão flutuante das miniaturas: sempre fixo no canto superior esquerdo -->
