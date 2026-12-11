@@ -82,6 +82,8 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
 
     public PageAreaSelectionViewModel? AreaSelection { get; set; }
 
+    public PageImagePlacementViewModel? PendingImage { get; set; }
+
     public double DpiScale => _getDpiScale();
 
     Task<BitmapSource> IPageImageProvider.RenderAsync(int pageIndex, double scale, CancellationToken cancellationToken)
@@ -129,6 +131,13 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
             if (AreaSelection.PageIndex >= 0 && AreaSelection.PageIndex < Pages.Count)
                 Pages[AreaSelection.PageIndex].AreaSelection = null;
             AreaSelection = null;
+        }
+
+        if (PendingImage is not null)
+        {
+            if (PendingImage.PageIndex >= 0 && PendingImage.PageIndex < Pages.Count)
+                Pages[PendingImage.PageIndex].PendingImage = null;
+            PendingImage = null;
         }
 
         foreach (var page in Pages)

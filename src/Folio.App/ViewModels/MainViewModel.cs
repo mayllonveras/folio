@@ -128,6 +128,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         InsertPagesFromFileBeforeCommand = new RelayCommand(
             () => _ = InsertPagesFromFileAsync(before: true),
             () => HasDocument && !_isBusy);
+        InsertImageFromFileCommand = new RelayCommand(
+            BeginInsertImageFromFile,
+            () => HasDocument && !_isBusy);
+        InsertImageFromClipboardCommand = new RelayCommand(
+            BeginInsertImageFromClipboard,
+            () => HasDocument && !_isBusy);
+        CommitPendingImageCommand = new RelayCommand(
+            () => _ = CommitPendingImageAsync(),
+            () => HasPendingImage && !_isBusy);
+        CancelPendingImageCommand = new RelayCommand(
+            CancelPendingImage,
+            () => HasPendingImage && !_isBusy);
         RemoveSelectedPagesCommand = new RelayCommand(
             () => _ = RemoveSelectedPagesAsync(),
             () => CanRemoveSelectedPages);
@@ -165,6 +177,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand InsertBlankPageBeforeCommand { get; }
     public ICommand InsertPagesFromFileCommand { get; }
     public ICommand InsertPagesFromFileBeforeCommand { get; }
+    public ICommand InsertImageFromFileCommand { get; }
+    public ICommand InsertImageFromClipboardCommand { get; }
+    public ICommand CommitPendingImageCommand { get; }
+    public ICommand CancelPendingImageCommand { get; }
     public ICommand RemoveSelectedPagesCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
@@ -194,6 +210,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>Coloca a imagem recortada na área de transferência do sistema.</summary>
     public Action<BitmapSource>? CopyImageToClipboard { get; set; }
+
+    /// <summary>Pede ao usuário um arquivo de imagem e devolve os dados prontos para posicionamento (ou null se cancelou).</summary>
+    public Func<PendingImageData?>? PickImageFromFile { get; set; }
+
+    /// <summary>Lê uma imagem da área de transferência do sistema (ou null se não houver imagem).</summary>
+    public Func<PendingImageData?>? ReadImageFromClipboard { get; set; }
 
     /// <summary>Pede à janela para mostrar uma mensagem de erro.</summary>
     public event Action<string>? ErrorOccurred;
@@ -310,6 +332,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public PageAreaSelectionViewModel? AreaSelection => _activeTab?.AreaSelection;
 
     public bool HasAreaSelection => _activeTab?.AreaSelection is not null;
+
+    public PageImagePlacementViewModel? PendingImage => _activeTab?.PendingImage;
+
+    public bool HasPendingImage => _activeTab?.PendingImage is not null;
 
     public AnnotationTool SelectedTool
     {
@@ -1497,6 +1523,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(HasActiveEditor));
         Raise(nameof(AreaSelection));
         Raise(nameof(HasAreaSelection));
+        Raise(nameof(PendingImage));
+        Raise(nameof(HasPendingImage));
         Raise(nameof(AnnotationHint));
         CommandManager.InvalidateRequerySuggested();
 
@@ -1581,6 +1609,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 && ReferenceEquals(tab.Pages[area.PageIndex].AreaSelection, area);
             if (!stillPresent || (modifiedSet is not null && modifiedSet.Contains(area.PageIndex)))
                 ClearAreaSelection(tab);
+        }
+
+        if (tab.PendingImage is { } pending)
+        {
+            var stillPresent = pending.PageIndex >= 0
+                && pending.PageIndex < tab.Pages.Count
+                && ReferenceEquals(tab.Pages[pending.PageIndex].PendingImage, pending);
+            if (!stillPresent || (modifiedSet is not null && modifiedSet.Contains(pending.PageIndex)))
+                ClearPendingImage(tab);
         }
 
         if (_isAnnotationMode)
@@ -1855,6 +1892,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (tab.AreaSelection is { } area && area.PageIndex >= 0 && area.PageIndex < tab.Pages.Count)
             area.UpdateViewport(tab.ScrollOffset, _viewportHeight, tab.Pages[area.PageIndex].Top);
+        if (tab.PendingImage is { } pending && pending.PageIndex >= 0 && pending.PageIndex < tab.Pages.Count)
+            pending.UpdateViewport(tab.ScrollOffset, _viewportHeight, tab.Pages[pending.PageIndex].Top);
     }
 
     /// <summary>Conclui o arrasto da seleção de área, descartando cliques acidentais muito pequenos.</summary>
@@ -1927,6 +1966,200 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         finally
         {
             _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    // ---- Inserção de imagem na página atual ----
+
+    /// <summary>Pede ao usuário um arquivo de imagem e inicia o posicionamento sobre a página atual.</summary>
+    public void BeginInsertImageFromFile()
+    {
+        if (_activeTab is null || _isBusy || PickImageFromFile is null) return;
+
+        try
+        {
+            var data = PickImageFromFile();
+            if (data is not null)
+                BeginPlaceImage(data);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ErrorOccurred?.Invoke($"Não foi possível carregar a imagem.\n\n{ex.Message}");
+        }
+    }
+
+    /// <summary>Lê uma imagem da área de transferência e inicia o posicionamento sobre a página atual.</summary>
+    public void BeginInsertImageFromClipboard()
+    {
+        if (_activeTab is null || _isBusy || ReadImageFromClipboard is null) return;
+
+        try
+        {
+            var data = ReadImageFromClipboard();
+            if (data is null)
+            {
+                StatusNotificationRequested?.Invoke("Nenhuma imagem na área de transferência.");
+                return;
+            }
+
+            BeginPlaceImage(data);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ErrorOccurred?.Invoke($"Não foi possível ler a imagem da área de transferência.\n\n{ex.Message}");
+        }
+    }
+
+    /// <summary>Coloca <paramref name="data"/> sobre a página atual para o usuário mover e redimensionar antes de gravar.</summary>
+    public void BeginPlaceImage(PendingImageData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return;
+
+        if (tab.ActiveEditor is not null)
+            CancelActiveEditor(tab);
+        if (_isAnnotationMode)
+            IsAnnotationMode = false;
+        if (_isAreaSelectionMode)
+            IsAreaSelectionMode = false;
+        ClearAreaSelection(tab);
+        ClearPendingImage(tab);
+
+        var pageIndex = Math.Clamp(tab.CurrentPageIndex, 0, tab.Pages.Count - 1);
+        var page = tab.Pages[pageIndex];
+
+        var naturalWidth = data.PixelWidth > 0 ? data.PixelWidth * 72.0 / 96.0 : 200.0;
+        var naturalHeight = data.PixelHeight > 0 ? data.PixelHeight * 72.0 / 96.0 : 200.0;
+
+        var maxWidth = page.WidthPoints * 0.6;
+        var maxHeight = page.HeightPoints * 0.6;
+        var fitScale = Math.Min(1.0, Math.Min(maxWidth / naturalWidth, maxHeight / naturalHeight));
+        var width = Math.Max(Math.Min(24.0, page.WidthPoints), naturalWidth * fitScale);
+        var height = Math.Max(Math.Min(24.0, page.HeightPoints), naturalHeight * fitScale);
+        if (width > page.WidthPoints || height > page.HeightPoints)
+        {
+            var clampScale = Math.Min(page.WidthPoints / width, page.HeightPoints / height);
+            width *= clampScale;
+            height *= clampScale;
+        }
+
+        var left = Math.Max(0, (page.WidthPoints - width) / 2.0);
+
+        var displayScale = tab.Zoom * PageViewModel.DipPerPoint;
+        var visibleTop = _viewportHeight > 0 && displayScale > 0
+            ? Math.Clamp((tab.ScrollOffset - page.Top) / displayScale, 0, page.HeightPoints)
+            : 0;
+        var visibleBottom = _viewportHeight > 0 && displayScale > 0
+            ? Math.Clamp((tab.ScrollOffset + _viewportHeight - page.Top) / displayScale, 0, page.HeightPoints)
+            : page.HeightPoints;
+        var centerY = visibleBottom > visibleTop + height
+            ? (visibleTop + visibleBottom) / 2.0
+            : page.HeightPoints / 2.0;
+        var top = Math.Clamp(centerY - height / 2.0, 0, Math.Max(0, page.HeightPoints - height));
+
+        var placement = new PageImagePlacementViewModel(
+            pageIndex,
+            data.PdfImageBytes,
+            data.PreviewImage,
+            left,
+            top,
+            width,
+            height,
+            page.WidthPoints,
+            page.HeightPoints,
+            tab.Zoom,
+            tab.ScrollOffset,
+            _viewportHeight,
+            page.Top);
+
+        tab.PendingImage = placement;
+        page.PendingImage = placement;
+
+        Raise(nameof(PendingImage));
+        Raise(nameof(HasPendingImage));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Move a imagem pendente dentro dos limites da página.</summary>
+    public void MovePendingImage(double newLeftPoints, double newTopPoints, bool isDragging)
+    {
+        if (_activeTab?.PendingImage is not { } pending) return;
+        if (pending.PageIndex < 0 || pending.PageIndex >= _activeTab.Pages.Count) return;
+
+        var page = _activeTab.Pages[pending.PageIndex];
+        var left = Math.Clamp(newLeftPoints, 0, Math.Max(0, page.WidthPoints - pending.Width));
+        var top = Math.Clamp(newTopPoints, 0, Math.Max(0, page.HeightPoints - pending.Height));
+        pending.UpdateBounds(left, top, pending.Width, pending.Height, isDragging);
+    }
+
+    /// <summary>Redimensiona a imagem pendente a partir de um canto mantendo a proporção.</summary>
+    public void ResizePendingImage(AreaResizeCorner corner, double currentXPoints, double currentYPoints, bool isDragging)
+    {
+        if (_activeTab?.PendingImage is not { } pending) return;
+        pending.ResizeFromCorner(corner, currentXPoints, currentYPoints, isDragging);
+    }
+
+    /// <summary>Conclui o arrasto ou redimensionamento da imagem pendente.</summary>
+    public void FinishPendingImageGesture()
+    {
+        if (_activeTab?.PendingImage is not { } pending) return;
+        pending.IsDragging = false;
+    }
+
+    /// <summary>Grava a imagem pendente na página atual do PDF e fecha a camada de posicionamento.</summary>
+    public async Task<bool> CommitPendingImageAsync()
+    {
+        if (_activeTab is not { } tab || tab.PendingImage is not { } pending || _isBusy)
+            return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var pageIndex = pending.PageIndex;
+            var imageBytes = pending.PdfImageBytes;
+            var left = pending.Left;
+            var top = pending.Top;
+            var width = pending.Width;
+            var height = pending.Height;
+
+            await tab.Document.InsertImageAsync(pageIndex, imageBytes, left, top, width, height);
+            ClearPendingImage(tab);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            var reason = ex is PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível inserir a imagem.\n\n{reason}");
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Cancela a inserção da imagem pendente sem alterar o PDF.</summary>
+    public void CancelPendingImage()
+    {
+        if (_activeTab is not { } tab) return;
+        ClearPendingImage(tab);
+    }
+
+    private void ClearPendingImage(DocumentTabViewModel tab)
+    {
+        if (tab.PendingImage is not { } pending) return;
+
+        if (pending.PageIndex >= 0 && pending.PageIndex < tab.Pages.Count)
+            tab.Pages[pending.PageIndex].PendingImage = null;
+        tab.PendingImage = null;
+
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(PendingImage));
+            Raise(nameof(HasPendingImage));
             CommandManager.InvalidateRequerySuggested();
         }
     }

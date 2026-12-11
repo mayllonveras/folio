@@ -43,6 +43,7 @@ public sealed class PageViewModel : ObservableObject
     private bool _isSelected;
     private ActiveTextEditorViewModel? _activeEditor;
     private PageAreaSelectionViewModel? _areaSelection;
+    private PageImagePlacementViewModel? _pendingImage;
 
     public PageViewModel(int index, PdfPageSize size, IPageImageProvider provider)
     {
@@ -124,6 +125,19 @@ public sealed class PageViewModel : ObservableObject
 
     public bool HasAreaSelection => _areaSelection is not null;
 
+    /// <summary>Imagem pendente de inserção posicionada sobre esta página, ou <c>null</c>.</summary>
+    public PageImagePlacementViewModel? PendingImage
+    {
+        get => _pendingImage;
+        internal set
+        {
+            if (!Set(ref _pendingImage, value)) return;
+            Raise(nameof(HasPendingImage));
+        }
+    }
+
+    public bool HasPendingImage => _pendingImage is not null;
+
     /// <summary>Substitui as anotações de texto exibidas sobre esta página.</summary>
     public void SetAnnotations(IReadOnlyList<FreeTextAnnotation> items)
     {
@@ -142,6 +156,7 @@ public sealed class PageViewModel : ObservableObject
             annotation.ApplyZoom(zoom);
         _activeEditor?.ApplyZoom(zoom);
         _areaSelection?.ApplyZoom(zoom);
+        _pendingImage?.ApplyZoom(zoom);
         _pageSlot.Refresh(delayMilliseconds: 150);
     }
 
@@ -163,6 +178,8 @@ public sealed class PageViewModel : ObservableObject
             _activeEditor.PageIndex = newIndex;
         if (_areaSelection is not null)
             _areaSelection.PageIndex = newIndex;
+        if (_pendingImage is not null)
+            _pendingImage.PageIndex = newIndex;
 
         _pageSlot.OnIndexChanged();
         _thumbnailSlot.OnIndexChanged();
@@ -200,6 +217,11 @@ public sealed class PageViewModel : ObservableObject
             _areaSelection.PageIndex = newIndex;
             _areaSelection.ApplyZoom(zoom);
         }
+        if (_pendingImage is not null)
+        {
+            _pendingImage.PageIndex = newIndex;
+            _pendingImage.ApplyZoom(zoom);
+        }
 
         InvalidateImages();
     }
@@ -228,6 +250,7 @@ public sealed class PageViewModel : ObservableObject
     {
         ActiveEditor = null;
         AreaSelection = null;
+        PendingImage = null;
         Annotations.Clear();
         _pageSlot.Deactivate();
         _thumbnailSlot.Deactivate();

@@ -139,19 +139,27 @@
                     <Button Style="{StaticResource ToolbarButton}"
                             Click="OpenButtonMenu_Click"
                             IsEnabled="{Binding HasDocument}"
-                            ToolTip="Inserir página em branco ou de outro PDF">
+                            ToolTip="Inserir página ou imagem">
                         <Button.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Página em branco"
                                           InputGestureText="Ctrl+Shift+B"
                                           Command="{Binding InsertBlankPageCommand}"/>
-                                <MenuItem Header="Inserir de um PDF…"
+                                <MenuItem Header="Página de PDF…"
                                           Command="{Binding InsertPagesFromFileCommand}"/>
+                                <Separator/>
+                                <MenuItem Header="Imagem">
+                                    <MenuItem Header="De arquivo…"
+                                              Command="{Binding InsertImageFromFileCommand}"/>
+                                    <MenuItem Header="Da área de transferência"
+                                              InputGestureText="Ctrl+V"
+                                              Command="{Binding InsertImageFromClipboardCommand}"/>
+                                </MenuItem>
                             </ContextMenu>
                         </Button.ContextMenu>
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7C3;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Inserir página"/>
+                            <TextBlock Margin="8,0,0,0" Text="Inserir"/>
                             <TextBlock Style="{StaticResource GlyphText}" Margin="6,1,0,0" FontSize="10" Text="&#xE70D;"/>
                         </StackPanel>
                     </Button>
@@ -611,6 +619,97 @@
                                                     <TextBlock Margin="6,0,0,0" FontSize="12" Text="Copiar imagem"/>
                                                 </StackPanel>
                                             </Button>
+                                        </Border>
+                                    </Canvas>
+
+                                    <!-- Camada de posicionamento de imagem pendente -->
+                                    <Canvas Background="Transparent"
+                                            Visibility="{Binding HasPendingImage, Converter={StaticResource BoolToVisibility}}">
+                                        <Grid Canvas.Left="{Binding PendingImage.DisplayLeft}"
+                                              Canvas.Top="{Binding PendingImage.DisplayTop}"
+                                              Width="{Binding PendingImage.DisplayWidth}"
+                                              Height="{Binding PendingImage.DisplayHeight}"
+                                              Cursor="SizeAll"
+                                              MouseLeftButtonDown="PendingImage_MouseLeftButtonDown"
+                                              MouseMove="PendingImage_MouseMove"
+                                              MouseLeftButtonUp="PendingImage_MouseLeftButtonUp">
+                                            <Image Source="{Binding PendingImage.PreviewImage}"
+                                                   Stretch="Fill"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            <Border BorderBrush="{StaticResource AccentBrush}"
+                                                    BorderThickness="1.5"
+                                                    IsHitTestVisible="False"/>
+                                        </Grid>
+
+                                        <Border Canvas.Left="{Binding PendingImage.HandleLeft}"
+                                                Canvas.Top="{Binding PendingImage.HandleTop}"
+                                                Width="10" Height="10" CornerRadius="2"
+                                                Background="{StaticResource AccentBrush}"
+                                                BorderBrush="White" BorderThickness="1.5"
+                                                Cursor="SizeNWSE" Tag="TopLeft"
+                                                Visibility="{Binding PendingImage.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                MouseLeftButtonDown="PendingImageResizeHandle_MouseLeftButtonDown"
+                                                MouseMove="PendingImageResizeHandle_MouseMove"
+                                                MouseLeftButtonUp="PendingImageResizeHandle_MouseLeftButtonUp"/>
+                                        <Border Canvas.Left="{Binding PendingImage.HandleRight}"
+                                                Canvas.Top="{Binding PendingImage.HandleTop}"
+                                                Width="10" Height="10" CornerRadius="2"
+                                                Background="{StaticResource AccentBrush}"
+                                                BorderBrush="White" BorderThickness="1.5"
+                                                Cursor="SizeNESW" Tag="TopRight"
+                                                Visibility="{Binding PendingImage.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                MouseLeftButtonDown="PendingImageResizeHandle_MouseLeftButtonDown"
+                                                MouseMove="PendingImageResizeHandle_MouseMove"
+                                                MouseLeftButtonUp="PendingImageResizeHandle_MouseLeftButtonUp"/>
+                                        <Border Canvas.Left="{Binding PendingImage.HandleLeft}"
+                                                Canvas.Top="{Binding PendingImage.HandleBottom}"
+                                                Width="10" Height="10" CornerRadius="2"
+                                                Background="{StaticResource AccentBrush}"
+                                                BorderBrush="White" BorderThickness="1.5"
+                                                Cursor="SizeNESW" Tag="BottomLeft"
+                                                Visibility="{Binding PendingImage.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                MouseLeftButtonDown="PendingImageResizeHandle_MouseLeftButtonDown"
+                                                MouseMove="PendingImageResizeHandle_MouseMove"
+                                                MouseLeftButtonUp="PendingImageResizeHandle_MouseLeftButtonUp"/>
+                                        <Border Canvas.Left="{Binding PendingImage.HandleRight}"
+                                                Canvas.Top="{Binding PendingImage.HandleBottom}"
+                                                Width="10" Height="10" CornerRadius="2"
+                                                Background="{StaticResource AccentBrush}"
+                                                BorderBrush="White" BorderThickness="1.5"
+                                                Cursor="SizeNWSE" Tag="BottomRight"
+                                                Visibility="{Binding PendingImage.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                MouseLeftButtonDown="PendingImageResizeHandle_MouseLeftButtonDown"
+                                                MouseMove="PendingImageResizeHandle_MouseMove"
+                                                MouseLeftButtonUp="PendingImageResizeHandle_MouseLeftButtonUp"/>
+
+                                        <Border Canvas.Left="{Binding PendingImage.ActionBarLeft}"
+                                                Canvas.Top="{Binding PendingImage.ActionBarTop}"
+                                                Background="{StaticResource ToolbarBrush}"
+                                                BorderBrush="{StaticResource DividerBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="2"
+                                                Visibility="{Binding PendingImage.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}">
+                                            <Border.Effect>
+                                                <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.18" Color="#000000"/>
+                                            </Border.Effect>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="0"
+                                                        Command="{Binding DataContext.CommitPendingImageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Inserir imagem na página (Enter)">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE73E;"/>
+                                                        <TextBlock Margin="6,0,0,0" FontSize="12" Text="Inserir"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="2,0,0,0"
+                                                        Command="{Binding DataContext.CancelPendingImageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Cancelar inserção (Esc)">
+                                                    <TextBlock FontSize="12" Text="Cancelar"/>
+                                                </Button>
+                                            </StackPanel>
                                         </Border>
                                     </Canvas>
 

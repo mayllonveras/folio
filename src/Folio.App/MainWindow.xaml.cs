@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Xps;
 using Folio.App.Services;
 using Folio.App.ViewModels;
@@ -27,6 +28,10 @@ public partial class MainWindow : Window
     private bool _isResizingAnnotation;
     private int _areaSelectionPageIndex = -1;
     private Point _areaDragStartPoints;
+    private bool _isDraggingPendingImage;
+    private Point _pendingImageDragStartPoint;
+    private double _pendingImageStartLeft;
+    private double _pendingImageStartTop;
     private CancellationTokenSource? _statusNotificationCts;
     private XpsDocumentWriter? _printWriter;
 
@@ -42,6 +47,8 @@ public partial class MainWindow : Window
         _viewModel.CloseWindowPrompt = ConfirmCloseWindow;
         _viewModel.PrintHandler = PrintAsync;
         _viewModel.CopyImageToClipboard = Clipboard.SetImage;
+        _viewModel.PickImageFromFile = PickImageFromFile;
+        _viewModel.ReadImageFromClipboard = ReadImageFromClipboard;
         _viewModel.ErrorOccurred += ShowError;
         _viewModel.StatusNotificationRequested += ShowTransientStatus;
         _viewModel.ScrollToOffsetRequested += OnScrollToOffsetRequested;
@@ -188,6 +195,64 @@ public partial class MainWindow : Window
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
+    private PendingImageData? PickImageFromFile()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Inserir imagem",
+            Filter = "Imagens (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|Todos os arquivos (*.*)|*.*",
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog(this) != true)
+            return null;
+
+        var path = dialog.FileName;
+        var rawBytes = File.ReadAllBytes(path);
+        using var stream = new MemoryStream(rawBytes, writable: false);
+        var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        if (decoder.Frames.Count == 0)
+            return null;
+
+        BitmapSource frame = decoder.Frames[0];
+        if (frame.CanFreeze)
+            frame.Freeze();
+
+        var ext = Path.GetExtension(path);
+        var pdfBytes = string.Equals(ext, ".png", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase)
+            ? rawBytes
+            : EncodeAsPng(frame);
+
+        return new PendingImageData(pdfBytes, frame, frame.PixelWidth, frame.PixelHeight);
+    }
+
+    private PendingImageData? ReadImageFromClipboard()
+    {
+        if (!Clipboard.ContainsImage())
+            return null;
+
+        var bitmap = Clipboard.GetImage();
+        if (bitmap is null)
+            return null;
+
+        if (bitmap.CanFreeze)
+            bitmap.Freeze();
+
+        var pngBytes = EncodeAsPng(bitmap);
+        return new PendingImageData(pngBytes, bitmap, bitmap.PixelWidth, bitmap.PixelHeight);
+    }
+
+    private static byte[] EncodeAsPng(BitmapSource bitmap)
+    {
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var ms = new MemoryStream();
+        encoder.Save(ms);
+        return ms.ToArray();
+    }
+
     private ImportPagesSelection? PickImportPages(ImportPagesRequest request)
     {
         var sourcePath = request.InitialSourcePath;
@@ -328,6 +393,30 @@ public partial class MainWindow : Window
 
         if (Keyboard.FocusedElement is not TextBox)
         {
+            if (_viewModel.HasPendingImage)
+            {
+                if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
+                {
+                    e.Handled = true;
+                    await _viewModel.CommitPendingImageAsync();
+                    return;
+                }
+
+                if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+                {
+                    _viewModel.CancelPendingImage();
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && _viewModel.HasDocument && !_viewModel.IsBusy)
+            {
+                e.Handled = true;
+                _viewModel.BeginInsertImageFromClipboard();
+                return;
+            }
+
             if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control && _viewModel.HasAreaSelection)
             {
                 e.Handled = true;
@@ -846,6 +935,93 @@ public partial class MainWindow : Window
         element.ReleaseMouseCapture();
         _areaSelectionPageIndex = -1;
         _viewModel.FinishAreaSelection();
+        e.Handled = true;
+    }
+
+    // ---- Posicionamento de imagem pendente ----
+
+    private void PendingImage_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || _viewModel.PendingImage is not { } pending)
+            return;
+
+        _isDraggingPendingImage = true;
+        _pendingImageDragStartPoint = e.GetPosition(PageScroller);
+        _pendingImageStartLeft = pending.Left;
+        _pendingImageStartTop = pending.Top;
+        _viewModel.MovePendingImage(pending.Left, pending.Top, isDragging: true);
+        element.CaptureMouse();
+        PageScroller.Focus();
+        e.Handled = true;
+    }
+
+    private void PendingImage_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_isDraggingPendingImage || sender is not FrameworkElement element || !element.IsMouseCaptured)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        var current = e.GetPosition(PageScroller);
+        var dx = (current.X - _pendingImageDragStartPoint.X) / scale;
+        var dy = (current.Y - _pendingImageDragStartPoint.Y) / scale;
+        _viewModel.MovePendingImage(_pendingImageStartLeft + dx, _pendingImageStartTop + dy, isDragging: true);
+    }
+
+    private void PendingImage_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isDraggingPendingImage || sender is not FrameworkElement element)
+            return;
+
+        _isDraggingPendingImage = false;
+        if (element.IsMouseCaptured)
+            element.ReleaseMouseCapture();
+        _viewModel.FinishPendingImageGesture();
+        e.Handled = true;
+    }
+
+    private void PendingImageResizeHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag } element
+            || !Enum.TryParse<AreaResizeCorner>(tag, out _)
+            || _viewModel.PendingImage is null)
+            return;
+
+        element.CaptureMouse();
+        PageScroller.Focus();
+        e.Handled = true;
+    }
+
+    private void PendingImageResizeHandle_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag } element
+            || !element.IsMouseCaptured
+            || !Enum.TryParse<AreaResizeCorner>(tag, out var corner)
+            || _viewModel.PendingImage is not { } pending)
+            return;
+        if (pending.PageIndex < 0 || pending.PageIndex >= _viewModel.Pages.Count)
+            return;
+        if (VisualTreeHelper.GetParent(element) is not Canvas canvas)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        var page = _viewModel.Pages[pending.PageIndex];
+        var pos = e.GetPosition(canvas);
+        var currentX = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
+        var currentY = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
+        _viewModel.ResizePendingImage(corner, currentX, currentY, isDragging: true);
+    }
+
+    private void PendingImageResizeHandle_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsMouseCaptured)
+            return;
+
+        element.ReleaseMouseCapture();
+        _viewModel.FinishPendingImageGesture();
         e.Handled = true;
     }
 
