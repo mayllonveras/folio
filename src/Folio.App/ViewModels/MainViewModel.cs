@@ -62,11 +62,16 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     private bool _syncingStyleFromSelection;
     private TextAnnotationViewModel? _selectedAnnotation;
     private ActiveTextEditorViewModel? _activeEditor;
+    private readonly RecentFilesStore _recentFiles;
+    private readonly ObservableCollection<RecentFileViewModel> _recentFilesList = new();
+    private CancellationTokenSource? _recentThumbnailsCts;
     private int _activeFirst = -1;
     private int _activeLast = -2;
 
-    public MainViewModel()
+    public MainViewModel(RecentFilesStore? recentFiles = null)
     {
+        _recentFiles = recentFiles ?? new RecentFilesStore();
+
         AvailableColors = new[]
         {
             new AnnotationColorOption("Preto", PdfColor.Black) { IsSelected = true },
@@ -76,6 +81,13 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         };
 
         OpenCommand = new RelayCommand(() => _ = OpenFromPickerAsync(), () => !_isBusy);
+        OpenRecentCommand = new RelayCommand<RecentFileViewModel>(
+            item => { if (item is not null) _ = OpenAsync(item.FilePath); },
+            item => item is not null && !_isBusy);
+        RemoveRecentCommand = new RelayCommand<RecentFileViewModel>(
+            item => { if (item is not null) RemoveRecentFile(item); },
+            item => item is not null && !_isBusy);
+        ClearRecentFilesCommand = new RelayCommand(ClearRecentFiles, () => HasRecentFiles && !_isBusy);
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => HasDocument && !_isBusy);
         SaveAsCommand = new RelayCommand(() => _ = SaveAsAsync(), () => HasDocument && !_isBusy);
         PrintCommand = new RelayCommand(() => _ = PrintAsync(), () => HasDocument && !_isBusy);
@@ -109,11 +121,16 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         ZoomOutCommand = new RelayCommand(ZoomOut, () => HasDocument);
         ActualSizeCommand = new RelayCommand(() => SetZoom(1.0), () => HasDocument);
         FitWidthCommand = new RelayCommand(FitWidth, () => HasDocument);
+
+        ReloadRecentFiles();
     }
 
     // ---- Comandos e ganchos da janela ----
 
     public ICommand OpenCommand { get; }
+    public ICommand OpenRecentCommand { get; }
+    public ICommand RemoveRecentCommand { get; }
+    public ICommand ClearRecentFilesCommand { get; }
     public ICommand SaveCommand { get; }
     public ICommand SaveAsCommand { get; }
     public ICommand PrintCommand { get; }
@@ -171,6 +188,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         get => _pages;
         private set => Set(ref _pages, value);
     }
+
+    public ObservableCollection<RecentFileViewModel> RecentFiles => _recentFilesList;
+
+    public bool HasRecentFiles => _recentFilesList.Count > 0;
 
     public string? FilePath
     {
@@ -646,6 +667,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             }
             catch (Exception ex)
             {
+                if (!File.Exists(path))
+                    RemoveRecentByPath(path);
+
                 // PdfOpenException já traz uma mensagem em português; qualquer outra coisa é inesperada.
                 var reason = ex is PdfOpenException ? ex.Message : $"Erro inesperado: {ex.Message}";
                 ErrorOccurred?.Invoke($"Não foi possível abrir \"{Path.GetFileName(path)}\".\n\n{reason}");
@@ -1249,6 +1273,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         if (_isAnnotationMode)
             ReloadAllAnnotations();
 
+        CancelRecentThumbnails();
+        if (!string.IsNullOrWhiteSpace(document.FilePath))
+            RecordRecentFile(document.FilePath);
+
         Raise(nameof(Document));
         Raise(nameof(HasDocument));
         Raise(nameof(HasUnsavedChanges));
@@ -1280,6 +1308,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     {
         if (_document is null || !ReferenceEquals(sender, _document)) return;
         FilePath = _document.FilePath;
+        if (!string.IsNullOrWhiteSpace(_document.FilePath))
+            RecordRecentFile(_document.FilePath);
         Raise(nameof(HasUnsavedChanges));
         Raise(nameof(Title));
         CommandManager.InvalidateRequerySuggested();
@@ -1526,6 +1556,103 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     private double CenteredHorizontalOffset() => _layout.CenteredHorizontalOffset(_viewportWidth);
 
+    // ---- Arquivos recentes ----
+
+    public async Task LoadRecentThumbnailsAsync()
+    {
+        if (HasDocument || _recentFilesList.Count == 0)
+            return;
+
+        CancelRecentThumbnails();
+        var cts = new CancellationTokenSource();
+        _recentThumbnailsCts = cts;
+        var dpi = _dpiScale;
+        var items = _recentFilesList.ToArray();
+
+        try
+        {
+            foreach (var item in items)
+            {
+                if (cts.Token.IsCancellationRequested || HasDocument)
+                    break;
+
+                await item.LoadThumbnailAsync(dpi, cts.Token);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_recentThumbnailsCts, cts))
+            {
+                _recentThumbnailsCts = null;
+                cts.Dispose();
+            }
+        }
+    }
+
+    public void RemoveRecentFile(RecentFileViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        _recentFiles.Remove(item.FilePath);
+        _recentFilesList.Remove(item);
+        Raise(nameof(HasRecentFiles));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    public void ClearRecentFiles()
+    {
+        CancelRecentThumbnails();
+        _recentFiles.Clear();
+        _recentFilesList.Clear();
+        Raise(nameof(HasRecentFiles));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void ReloadRecentFiles()
+    {
+        _recentFilesList.Clear();
+        foreach (var entry in _recentFiles.Load())
+            _recentFilesList.Add(new RecentFileViewModel(entry.FilePath));
+        Raise(nameof(HasRecentFiles));
+    }
+
+    private void RecordRecentFile(string filePath)
+    {
+        var entries = _recentFiles.Record(filePath);
+        var existingByPath = _recentFilesList.ToDictionary(x => x.FilePath, StringComparer.OrdinalIgnoreCase);
+
+        _recentFilesList.Clear();
+        foreach (var entry in entries)
+        {
+            _recentFilesList.Add(existingByPath.TryGetValue(entry.FilePath, out var vm)
+                ? vm
+                : new RecentFileViewModel(entry.FilePath));
+        }
+
+        Raise(nameof(HasRecentFiles));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void RemoveRecentByPath(string filePath)
+    {
+        var fullPath = Path.GetFullPath(filePath);
+        _recentFiles.Remove(fullPath);
+        var match = _recentFilesList.FirstOrDefault(
+            x => string.Equals(x.FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+        {
+            _recentFilesList.Remove(match);
+            Raise(nameof(HasRecentFiles));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private void CancelRecentThumbnails()
+    {
+        _recentThumbnailsCts?.Cancel();
+        _recentThumbnailsCts?.Dispose();
+        _recentThumbnailsCts = null;
+    }
+
     // ---- Encerramento ----
 
     private void CloseDocument()
@@ -1551,5 +1678,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         Raise(nameof(CanRedo));
     }
 
-    public void Dispose() => CloseDocument();
+    public void Dispose()
+    {
+        CancelRecentThumbnails();
+        CloseDocument();
+    }
 }
