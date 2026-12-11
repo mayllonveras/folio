@@ -13,7 +13,7 @@ public sealed class MainViewModelImageTests : IDisposable
     public void Dispose() => _pdfs.Dispose();
 
     [Fact]
-    public async Task BeginInsertImageFromFile_PlacesImageCenteredAndScaledToCurrentPage()
+    public async Task BeginInsertImageFromFileAsync_PlacesImageCenteredAndScaledToCurrentPage()
     {
         using var vm = new MainViewModel();
         await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300), (200, 300)));
@@ -22,9 +22,10 @@ public sealed class MainViewModelImageTests : IDisposable
         // Imagem grande (800x400 px -> proporção 2:1) deve ser reduzida para caber em 60% da página (120x60 pt).
         vm.PickImageFromFile = () => new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 800, PixelHeight: 400);
 
-        vm.BeginInsertImageFromFile();
+        Assert.True(await vm.BeginInsertImageFromFileAsync());
 
         Assert.True(vm.HasPendingImage);
+        Assert.True(vm.HasUnsavedChanges);
         Assert.False(vm.Pages[0].HasPendingImage);
         Assert.True(vm.Pages[1].HasPendingImage);
 
@@ -36,7 +37,7 @@ public sealed class MainViewModelImageTests : IDisposable
     }
 
     [Fact]
-    public async Task BeginInsertImageFromClipboard_NotifiesWhenEmptyAndPlacesWhenPresent()
+    public async Task BeginInsertImageFromClipboardAsync_NotifiesWhenEmptyAndPlacesWhenPresent()
     {
         using var vm = new MainViewModel();
         await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
@@ -45,12 +46,12 @@ public sealed class MainViewModelImageTests : IDisposable
         vm.StatusNotificationRequested += msg => status = msg;
         vm.ReadImageFromClipboard = () => null;
 
-        vm.BeginInsertImageFromClipboard();
+        Assert.False(await vm.BeginInsertImageFromClipboardAsync());
         Assert.False(vm.HasPendingImage);
         Assert.False(string.IsNullOrWhiteSpace(status));
 
         vm.ReadImageFromClipboard = () => new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96);
-        vm.BeginInsertImageFromClipboard();
+        Assert.True(await vm.BeginInsertImageFromClipboardAsync());
         Assert.True(vm.HasPendingImage);
         Assert.Equal(72, vm.PendingImage!.Width, 1);
         Assert.Equal(72, vm.PendingImage.Height, 1);
@@ -61,7 +62,7 @@ public sealed class MainViewModelImageTests : IDisposable
     {
         using var vm = new MainViewModel();
         await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
-        vm.BeginPlaceImage(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 192, PixelHeight: 96));
+        await vm.BeginPlaceImageAsync(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 192, PixelHeight: 96));
 
         var pending = vm.PendingImage!;
         Assert.Equal(2.0, pending.AspectRatio, 3);
@@ -88,12 +89,13 @@ public sealed class MainViewModelImageTests : IDisposable
         using var vm = new MainViewModel();
         await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
 
-        vm.BeginPlaceImage(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96));
+        await vm.BeginPlaceImageAsync(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96));
+        Assert.True(vm.HasUnsavedChanges);
         vm.CancelPendingImage();
         Assert.False(vm.HasPendingImage);
         Assert.False(vm.HasUnsavedChanges);
 
-        vm.BeginPlaceImage(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96));
+        await vm.BeginPlaceImageAsync(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96));
         var committed = await vm.CommitPendingImageAsync();
 
         Assert.True(committed);
@@ -107,5 +109,39 @@ public sealed class MainViewModelImageTests : IDisposable
 
         Assert.True(await vm.RedoAsync());
         Assert.True(vm.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public async Task SaveAndClosePrompt_CommitPendingImageBeforeSaving()
+    {
+        using var vm = new MainViewModel();
+        var path = _pdfs.Create("a.pdf", (200, 300));
+        await vm.OpenAsync(path);
+
+        await vm.BeginPlaceImageAsync(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96));
+        Assert.True(vm.HasUnsavedChanges);
+        Assert.False(vm.CanUndo);
+
+        vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Save;
+        Assert.True(await vm.ConfirmCloseAsync());
+
+        Assert.False(vm.HasPendingImage);
+        Assert.False(vm.HasUnsavedChanges);
+        Assert.True(vm.CanUndo);
+    }
+
+    [Fact]
+    public async Task BeginPlaceImageAsync_CommitsPreviousPendingImageBeforePlacingNewOne()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
+
+        await vm.BeginPlaceImageAsync(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 96, PixelHeight: 96));
+        Assert.False(vm.CanUndo);
+
+        await vm.BeginPlaceImageAsync(new PendingImageData(RedPng, PreviewImage: null, PixelWidth: 48, PixelHeight: 48));
+        Assert.True(vm.CanUndo); // A primeira imagem foi gravada no histórico antes da segunda entrar.
+        Assert.True(vm.HasPendingImage);
+        Assert.Equal(36, vm.PendingImage!.Width, 1);
     }
 }

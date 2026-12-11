@@ -413,7 +413,7 @@ public partial class MainWindow : Window
             if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && _viewModel.HasDocument && !_viewModel.IsBusy)
             {
                 e.Handled = true;
-                _viewModel.BeginInsertImageFromClipboard();
+                _ = _viewModel.BeginInsertImageFromClipboardAsync();
                 return;
             }
 

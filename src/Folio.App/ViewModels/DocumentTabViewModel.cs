@@ -54,7 +54,9 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
 
     public string TabTitle => HasUnsavedChanges ? $"• {DisplayName}" : DisplayName;
 
-    public bool HasUnsavedChanges => Document.HasUnsavedChanges || (ActiveEditor?.HasPendingChanges ?? false);
+    public bool HasUnsavedChanges => Document.HasUnsavedChanges
+        || (ActiveEditor?.HasPendingChanges ?? false)
+        || PendingImage is not null;
 
     public bool IsActive
     {
