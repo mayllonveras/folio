@@ -20,18 +20,19 @@ do macOS para PDF. Escopo inicial:
 > **Decidido (2026-12-10): a interface é WPF.** O usuário confirmou WPF em vez de WinUI 3. Não proponha
 > migrar para WinUI 3 sem o usuário pedir. Um tema escuro/Fluent entra pela issue #30, dentro do WPF.
 
-- C# / .NET 8, WPF. Solução `Folio.sln`:
+- C# / .NET 8, **WPF** (confirmado pelo usuário). Solução `Folio.sln`:
   - `src/Folio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
     zoom e a página atual; `PageViewModel` renderiza a imagem e a miniatura sob demanda;
     `PageImageRenderer` renderiza fora da thread da interface;
-  - `src/Folio.Core`: sem UI. `PdfOperations` (remover, inserir em branco, inserir de outro PDF) e
-    `PdfRenderer` (abrir e renderizar com o PDFium);
+  - `src/Folio.Core`: sem UI. `EditableDocument` (documento editável em memória), `PdfOperations`
+    (remover, inserir em branco, inserir de outro PDF) e `PdfRenderer` (abrir e renderizar com o PDFium);
   - `tests/Folio.Core.Tests`: testes xUnit do Core.
 - Exibição de PDF: **PDFium chamado direto por `DllImport`** (`PdfiumNative.cs`). O pacote `Docnet.Core`
   é usado apenas para trazer o `pdfium.dll`. **Não use o `DocLib`/`IDocReader` do Docnet**: ao fechar um
   documento ele derrubava o processo com `AccessViolationException` em `FPDF_ExitFormFillEnvironment`
   (5 a 18 de cada 20 execuções da suíte), e a causa dentro do Docnet nunca foi isolada.
-- Manipulação de páginas: **PDFsharp fixado em `6.2.4` (MIT)**. **Não atualize** para
+- Manipulação de páginas em memória: **PDFsharp fixado em `6.2.4` (MIT)** (confirmado pelo usuário na #1;
+  o `pdfium.dll` do Docnet.Core 2.6.0 não exporta `FPDF_MovePages`). **Não atualize** para
   6.5.0 ou 7.x: a partir da 6.5.0 a licença é AGPL-3.0 e a biblioteca falha em tempo de
   execução com `PdfSharpLicenseException`.
 - Evitar bibliotecas AGPL (ex.: iText) sem decisão explícita do usuário.

@@ -3,4 +3,4 @@
 - [Motor de edição](motor-de-edicao.md) — editar páginas com PDFsharp 6.2.4 (atrás de interface); PDFium só renderiza; ressalvas de fidelidade
 - [Roteiro nas issues](roteiro-nas-issues.md) — plano de funcionalidades nas issues do GitHub; #37 é o roteiro, comece por #1 e #10
 - [Renderização PDFium](renderizacao-pdfium.md) — PDFium direto, não o leitor do Docnet (derrubava o processo); thread única e buffer fixo
-- [Stack](stack-proposta.md) — WPF confirmado pelo usuário + PDFium (render) + PDFsharp fixado em 6.2.4 (MIT; 6.5+ é AGPL)
+- [Stack](stack-proposta.md) — WPF confirmado pelo usuário + PDFium (render) + PDFsharp 6.2.4 (MIT, edição de páginas em memória; 6.5+ é AGPL)

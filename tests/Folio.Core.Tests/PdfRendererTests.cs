@@ -232,4 +232,32 @@ public sealed class PdfRendererTests : IDisposable
         Assert.False(File.Exists(path));
         Assert.Equal(100, renderer.Render(0, 1.0).PixelWidth);
     }
+
+    [Fact]
+    public void OpenFromBytes_ReadsSizesRendersAndIsolatesCallerBuffer()
+    {
+        var path = CreatePdf("a.pdf", (200, 300), (400, 150));
+        var bytes = File.ReadAllBytes(path);
+
+        using var renderer = PdfRenderer.Open(bytes);
+        Array.Clear(bytes); // o renderizador mantém sua própria cópia fixa
+
+        Assert.Equal(2, renderer.PageCount);
+        Assert.Equal(new PdfPageSize(200, 300), renderer.PageSizes[0]);
+        Assert.Equal(new PdfPageSize(400, 150), renderer.PageSizes[1]);
+
+        var rendered = renderer.Render(0, 1.0);
+        var red = Pixel(rendered, 25, 25);
+        Assert.True(red.R > 200 && red.G < 60 && red.B < 60);
+    }
+
+    [Fact]
+    public void OpenFromBytes_RejectsEmptyAndInvalidData()
+    {
+        var emptyEx = Assert.Throws<PdfOpenException>(() => PdfRenderer.Open(ReadOnlySpan<byte>.Empty));
+        Assert.Equal(PdfOpenFailure.InvalidFormat, emptyEx.Failure);
+
+        var invalidEx = Assert.Throws<PdfOpenException>(() => PdfRenderer.Open("não é pdf"u8));
+        Assert.Equal(PdfOpenFailure.InvalidFormat, invalidEx.Failure);
+    }
 }
