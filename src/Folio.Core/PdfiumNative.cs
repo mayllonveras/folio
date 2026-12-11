@@ -20,6 +20,12 @@ internal static class PdfiumNative
     /// <summary>Suavização de texto otimizada para telas LCD.</summary>
     public const int RenderLcdText = 0x02;
 
+    /// <summary>
+    /// Renderiza para impressão (FPDF_PRINTING): respeita os sinalizadores de impressão das anotações (/F) e desliga
+    /// otimizações de tela.
+    /// </summary>
+    public const int RenderPrinting = 0x800;
+
     private static bool _initialized;
 
     /// <summary>Inicializa a biblioteca uma única vez. Chamar de dentro de <see cref="PdfiumThread"/>.</summary>

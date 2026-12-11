@@ -113,8 +113,10 @@ public sealed class PdfRenderer : IDisposable
     /// <summary>
     /// Renderiza a página <paramref name="pageIndex"/> (a partir de zero) com
     /// <paramref name="scale"/> pixels por ponto (1.0 = 72 dpi). O fundo sai branco e opaco.
+    /// Com <paramref name="forPrinting"/>, o PDFium usa o modo de impressão: só as anotações marcadas para imprimir
+    /// aparecem, e o texto sai sem a suavização própria para telas LCD.
     /// </summary>
-    public RenderedPage Render(int pageIndex, double scale)
+    public RenderedPage Render(int pageIndex, double scale, bool forPrinting = false)
     {
         if (pageIndex < 0 || pageIndex >= PageCount)
             throw new ArgumentOutOfRangeException(nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {PageCount - 1}).");
@@ -145,7 +147,8 @@ public sealed class PdfRenderer : IDisposable
                     PdfiumNative.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF); // fundo branco opaco
                     PdfiumNative.FPDF_RenderPageBitmap(
                         bitmap, page, 0, 0, width, height, rotate: 0,
-                        flags: PdfiumNative.RenderAnnotations | PdfiumNative.RenderLcdText);
+                        flags: PdfiumNative.RenderAnnotations |
+                               (forPrinting ? PdfiumNative.RenderPrinting : PdfiumNative.RenderLcdText));
 
                     return new RenderedPage(width, height, CopyPixels(bitmap, width, height));
                 }

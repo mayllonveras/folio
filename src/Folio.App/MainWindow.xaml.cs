@@ -1,10 +1,14 @@
 using System.ComponentModel;
 using System.IO;
+using System.Printing;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Xps;
+using Folio.App.Services;
 using Folio.App.ViewModels;
+using Folio.Core;
 using Microsoft.Win32;
 
 namespace Folio.App;
@@ -21,6 +25,7 @@ public partial class MainWindow : Window
     private double _dragStartTop;
     private double _dragStartWidth;
     private bool _isResizingAnnotation;
+    private XpsDocumentWriter? _printWriter;
 
     public MainWindow()
     {
@@ -30,6 +35,7 @@ public partial class MainWindow : Window
         _viewModel.FilePicker = PickFile;
         _viewModel.SaveFilePicker = PickSaveFile;
         _viewModel.UnsavedChangesPrompt = ConfirmUnsavedChanges;
+        _viewModel.PrintHandler = PrintAsync;
         _viewModel.ErrorOccurred += ShowError;
         _viewModel.ScrollToOffsetRequested += OnScrollToOffsetRequested;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -37,6 +43,7 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.OpenCommand, Key.O);
         AddKeyBinding(_viewModel.SaveCommand, Key.S);
         AddKeyBinding(_viewModel.SaveAsCommand, Key.S, ModifierKeys.Control | ModifierKeys.Shift);
+        AddKeyBinding(_viewModel.PrintCommand, Key.P);
         AddKeyBinding(_viewModel.ToggleAnnotationModeCommand, Key.A, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.OemPlus);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.Add);
@@ -47,6 +54,7 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.FitWidthCommand, Key.D9);
         AddKeyBinding(_viewModel.FitWidthCommand, Key.NumPad9);
 
+        PreviewKeyDown += CancelPrintOnEscape;
         Loaded += OnLoaded;
         Closed += (_, _) => _viewModel.Dispose();
     }
@@ -137,6 +145,90 @@ public partial class MainWindow : Window
 
     private void ShowError(string message)
         => MessageBox.Show(this, message, "Folio", MessageBoxButton.OK, MessageBoxImage.Error);
+
+    // ---- Impressão ----
+
+    /// <summary>
+    /// Mostra o diálogo de impressão do Windows e envia as páginas escolhidas sem travar a janela: o
+    /// <see cref="XpsDocumentWriter"/> pede uma página por vez ao <see cref="PdfPrintPaginator"/> e informa o progresso.
+    /// </summary>
+    private async Task PrintAsync(PrintJob job)
+    {
+        using var renderer = job.Renderer;
+        var pageCount = renderer.PageCount;
+        var dialog = new PrintDialog
+        {
+            MinPage = 1,
+            MaxPage = (uint)pageCount,
+            PageRange = new PageRange(1, pageCount),
+            UserPageRangeEnabled = true,
+            CurrentPageEnabled = true,
+        };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        var scope = dialog.PageRangeSelection switch
+        {
+            PageRangeSelection.CurrentPage => PrintScope.CurrentPage,
+            PageRangeSelection.UserPages => PrintScope.Range,
+            _ => PrintScope.All,
+        };
+        IReadOnlyList<int> pages;
+        try
+        {
+            pages = PrintLayout.Pages(scope, pageCount, job.CurrentPageIndex, dialog.PageRange.PageFrom, dialog.PageRange.PageTo);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            ShowError(ex.Message.Split(Environment.NewLine)[0]);
+            return;
+        }
+
+        var ticket = dialog.PrintTicket;
+        var paper = new Size(dialog.PrintableAreaWidth, dialog.PrintableAreaHeight);
+        var area = new Rect(paper);
+        if (dialog.PrintQueue.GetPrintCapabilities(ticket).PageImageableArea is { } imageable)
+            area = new Rect(imageable.OriginWidth, imageable.OriginHeight, imageable.ExtentWidth, imageable.ExtentHeight);
+        var dpi = ticket.PageResolution?.X ?? PrintLayout.DefaultDpi;
+
+        dialog.PrintQueue.CurrentJobSettings.Description = job.DocumentName;
+        var paginator = new PdfPrintPaginator(renderer, pages, paper, area, dpi);
+        var writer = PrintQueue.CreateXpsDocumentWriter(dialog.PrintQueue);
+        var finished = new TaskCompletionSource<Exception?>();
+        writer.WritingProgressChanged += (_, e) =>
+            ShowPrintStatus($"Imprimindo página {Math.Min(e.Number, pages.Count)} de {pages.Count}… (Esc cancela)");
+        writer.WritingCompleted += (_, e) => finished.TrySetResult(e.Cancelled ? null : e.Error);
+        writer.WritingCancelled += (_, _) => finished.TrySetResult(null);
+
+        _printWriter = writer;
+        ShowPrintStatus($"Preparando a impressão de {pages.Count} página(s)… (Esc cancela)");
+        try
+        {
+            writer.WriteAsync(paginator, ticket);
+            var error = await finished.Task;
+            if (error is not null)
+                ShowError($"Não foi possível imprimir: {error.Message}");
+        }
+        finally
+        {
+            _printWriter = null;
+            ShowPrintStatus(null);
+        }
+    }
+
+    private void CancelPrintOnEscape(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || _printWriter is null) return;
+        _printWriter.CancelAsync();
+        ShowPrintStatus("Cancelando a impressão…");
+        e.Handled = true;
+    }
+
+    private void ShowPrintStatus(string? text)
+    {
+        PrintStatusText.Text = text ?? "";
+        PrintStatusText.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     // ---- Arrastar e soltar ----
 

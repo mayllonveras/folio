@@ -106,7 +106,7 @@ script o renomeia. O `abrir-folio.bat` só atualiza, compila em Release e abre o
 
 ### Atalhos
 
-Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
+Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+P imprimir (Esc cancela) · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
 Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação selecionada · arrastar um PDF para a janela abre.
 
 ## Arquitetura e boas práticas
@@ -124,6 +124,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Zoom, rolagem, páginas visíveis | `PageLayout` (cálculos: posições, página numa altura, ajuste à largura, âncora do zoom, páginas ativas), `MainViewModel` (só coordena) e `MainWindow.xaml.cs` (só o que é visual) | `PageLayoutTests`, `MainViewModelViewportTests` |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
 | Anotações (destaque, texto) | `PdfAnnotations` (coordenadas em pontos do PDF e conversão visual) → `EditableDocument` → `TextAnnotationViewModel`, `PageViewModel`, `MainViewModel` → `MainWindow.xaml` / `MainWindow.xaml.cs` | `PdfAnnotationsTests`, `MainViewModelAnnotationTests` |
+| Imprimir | `PrintLayout` (páginas, encaixe, resolução; sem WPF) → `PdfRenderer.Render(..., forPrinting: true)` → `PdfPrintPaginator` (uma página por vez) → `MainViewModel.PrintAsync` → `MainWindow.PrintAsync` (diálogo, `XpsDocumentWriter`, Esc cancela) | `PrintLayoutTests`, `MainViewModelPrintingTests`; impressão real: verificação manual |
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
 
