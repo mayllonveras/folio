@@ -139,7 +139,7 @@
                                Text="{Binding Heading}"/>
                     <TextBlock Margin="0,2,0,0" FontSize="12"
                                Foreground="{StaticResource SubtleTextBrush}"
-                               Text="Clique para selecionar uma página; use Ctrl ou Shift para selecionar várias."/>
+                               Text="Clique em uma página para selecionar ou desmarcar."/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -148,7 +148,7 @@
         <Border Grid.Row="1" Background="{StaticResource ViewerBrush}">
             <ListBox x:Name="SourceThumbnailList"
                      ItemsSource="{Binding SourcePages}"
-                     SelectionMode="Extended"
+                     SelectionMode="Multiple"
                      ItemContainerStyle="{StaticResource ImportThumbnailItemStyle}"
                      Background="Transparent" BorderThickness="0"
                      Padding="10"
