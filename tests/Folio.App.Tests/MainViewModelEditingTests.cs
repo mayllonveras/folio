@@ -486,4 +486,96 @@ public sealed class MainViewModelEditingTests : IDisposable
         Assert.Equal(4, vm.Pages.Count);
         Assert.Equal(new[] { 100d, 110d, 110d, 120d }, Widths(vm));
     }
+
+    // ---- inserir páginas de outro PDF via ViewModel ----
+
+    [Fact]
+    public void InsertPagesFromFileCommands_AreDisabledWithoutDocument()
+    {
+        var emptyVm = new MainViewModel();
+        _viewModels.Add(emptyVm);
+
+        Assert.False(emptyVm.InsertPagesFromFileCommand.CanExecute(null));
+        Assert.False(emptyVm.InsertPagesFromFileBeforeCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task InsertPagesFromFile_InsertsSelectedPagesAtChosenPositionAndSelectsThem()
+    {
+        var (vm, _) = Open(3, withViewport: true);
+        vm.GoToPage(1);
+        var other = File.ReadAllBytes(_pdfs.Create("other.pdf", (400, 200), (500, 200), (600, 200)));
+        ImportPagesRequest? captured = null;
+        vm.ImportPagesPicker = req =>
+        {
+            captured = req;
+            return new ImportPagesSelection(other, new[] { 2, 0 }, InsertAtIndex: 1);
+        };
+
+        var inserted = await vm.InsertPagesFromFileAsync();
+
+        Assert.True(inserted);
+        Assert.NotNull(captured);
+        Assert.Null(captured!.InitialSourcePath);
+        Assert.Equal(3, captured.TargetPageCount);
+        Assert.Equal(2, captured.DefaultInsertIndex); // depois da página atual (índice 1 -> 2)
+        Assert.Equal(5, vm.Pages.Count);
+        Assert.Equal(new[] { 100d, 600d, 400d, 110d, 120d }, Widths(vm));
+        Assert.Equal(1, vm.CurrentPageIndex);
+        Assert.False(vm.Pages[0].IsSelected);
+        Assert.True(vm.Pages[1].IsSelected);
+        Assert.True(vm.Pages[2].IsSelected);
+        Assert.False(vm.Pages[3].IsSelected);
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
+    public async Task InsertPagesFromFile_WhenCancelled_DoesNotModifyDocument()
+    {
+        var (vm, _) = Open(3);
+        vm.ImportPagesPicker = _ => null;
+
+        var inserted = await vm.InsertPagesFromFileAsync();
+
+        Assert.False(inserted);
+        Assert.Equal(3, vm.Pages.Count);
+        Assert.False(vm.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public async Task InsertPagesFromFileAt_PassesInitialPathAndPositionAndSupportsUndo()
+    {
+        var (vm, _) = Open(3);
+        var otherPath = _pdfs.Create("drop.pdf", (500, 200), (600, 200));
+        var otherBytes = File.ReadAllBytes(otherPath);
+        ImportPagesRequest? captured = null;
+        vm.ImportPagesPicker = req =>
+        {
+            captured = req;
+            return new ImportPagesSelection(otherBytes, new[] { 1 }, req.DefaultInsertIndex);
+        };
+
+        Assert.True(await vm.InsertPagesFromFileAtAsync(otherPath, 0));
+        Assert.Equal(otherPath, captured!.InitialSourcePath);
+        Assert.Equal(0, captured.DefaultInsertIndex);
+        Assert.Equal(new[] { 600d, 100d, 110d, 120d }, Widths(vm));
+
+        Assert.True(await vm.UndoAsync());
+        Assert.Equal(new[] { 100d, 110d, 120d }, Widths(vm));
+    }
+
+    [Fact]
+    public async Task InsertPagesFromFile_WhenSourceFailsToOpen_ReportsError()
+    {
+        var (vm, _) = Open(3);
+        string? error = null;
+        vm.ErrorOccurred += msg => error = msg;
+        vm.ImportPagesPicker = _ => throw new PdfOpenException(PdfOpenFailure.PasswordProtected, "Este PDF exige senha.");
+
+        var inserted = await vm.InsertPagesFromFileAsync();
+
+        Assert.False(inserted);
+        Assert.Contains("senha", error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(3, vm.Pages.Count);
+    }
 }

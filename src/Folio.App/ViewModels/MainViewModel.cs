@@ -22,6 +22,15 @@ public enum UnsavedChangesChoice
     Cancel,
 }
 
+/// <summary>Dados iniciais para abrir o seletor de páginas de outro PDF.</summary>
+public sealed record ImportPagesRequest(string? InitialSourcePath, int TargetPageCount, int DefaultInsertIndex);
+
+/// <summary>Páginas escolhidas de outro PDF e a posição onde elas devem entrar no documento atual.</summary>
+public sealed record ImportPagesSelection(
+    ReadOnlyMemory<byte> SourcePdfBytes,
+    IReadOnlyList<int> SourcePageIndexes,
+    int InsertAtIndex);
+
 /// <summary>
 /// Estado da janela principal: documento aberto, lista de páginas, zoom e página atual.
 /// Não conhece controles WPF: a janela informa o tamanho da área visível e a rolagem
@@ -87,6 +96,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         InsertBlankPageBeforeCommand = new RelayCommand(
             () => _ = InsertBlankPageAsync(before: true),
             () => HasDocument && !_isBusy);
+        InsertPagesFromFileCommand = new RelayCommand(
+            () => _ = InsertPagesFromFileAsync(before: false),
+            () => HasDocument && !_isBusy);
+        InsertPagesFromFileBeforeCommand = new RelayCommand(
+            () => _ = InsertPagesFromFileAsync(before: true),
+            () => HasDocument && !_isBusy);
         RemoveSelectedPagesCommand = new RelayCommand(
             () => _ = RemoveSelectedPagesAsync(),
             () => CanRemoveSelectedPages);
@@ -111,6 +126,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand DeleteSelectedAnnotationCommand { get; }
     public ICommand InsertBlankPageCommand { get; }
     public ICommand InsertBlankPageBeforeCommand { get; }
+    public ICommand InsertPagesFromFileCommand { get; }
+    public ICommand InsertPagesFromFileBeforeCommand { get; }
     public ICommand RemoveSelectedPagesCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
@@ -119,6 +136,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     /// <summary>Mostra o diálogo de abrir arquivo e devolve o caminho escolhido (ou null se cancelou).</summary>
     public Func<string?>? FilePicker { get; set; }
+
+    /// <summary>Mostra o diálogo de importação de páginas (escolhe arquivo, páginas e posição) ou null se cancelou.</summary>
+    public Func<ImportPagesRequest, ImportPagesSelection?>? ImportPagesPicker { get; set; }
 
     /// <summary>Mostra o diálogo "Salvar como…" sugerindo o caminho atual e devolve o caminho escolhido (ou null se cancelou).</summary>
     public Func<string?, string?>? SaveFilePicker { get; set; }
@@ -475,6 +495,78 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         {
             var reason = ex is PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
             ErrorOccurred?.Invoke($"Não foi possível inserir a página em branco.\n\n{reason}");
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Pede ao usuário outro PDF, quais páginas importar e onde inseri-las, usando como sugestão
+    /// depois (ou antes) da página selecionada/atual.
+    /// </summary>
+    public Task<bool> InsertPagesFromFileAsync(bool before = false)
+    {
+        if (_document is null || _isBusy || _pages.Count == 0) return Task.FromResult(false);
+
+        var anchorIndex = FindAnchorPageIndex(preferLast: !before);
+        var defaultIndex = before ? anchorIndex : anchorIndex + 1;
+        return InsertPagesFromFileCoreAsync(initialSourcePath: null, defaultIndex);
+    }
+
+    /// <summary>
+    /// Abre o seletor de páginas para <paramref name="sourcePath"/> já sugerindo a posição <paramref name="atIndex"/>
+    /// (por exemplo, ao soltar um PDF na barra de miniaturas).
+    /// </summary>
+    public Task<bool> InsertPagesFromFileAtAsync(string sourcePath, int atIndex)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        if (_document is null || _isBusy || _pages.Count == 0) return Task.FromResult(false);
+
+        return InsertPagesFromFileCoreAsync(sourcePath, Math.Clamp(atIndex, 0, _pages.Count));
+    }
+
+    private async Task<bool> InsertPagesFromFileCoreAsync(string? initialSourcePath, int defaultInsertIndex)
+    {
+        if (_document is null || _isBusy || _pages.Count == 0) return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            if (!await CommitActiveEditorCoreAsync())
+                return false;
+
+            var selection = ImportPagesPicker?.Invoke(
+                new ImportPagesRequest(initialSourcePath, _pages.Count, defaultInsertIndex));
+            if (selection is null || selection.SourcePageIndexes.Count == 0)
+                return false;
+
+            var atIndex = Math.Clamp(selection.InsertAtIndex, 0, _pages.Count);
+            await _document.InsertPagesFromAsync(selection.SourcePdfBytes, selection.SourcePageIndexes, atIndex);
+
+            var insertedCount = selection.SourcePageIndexes.Count;
+            if (atIndex >= 0 && atIndex < _pages.Count)
+            {
+                foreach (var page in _pages)
+                    page.IsSelected = false;
+                var end = Math.Min(_pages.Count, atIndex + insertedCount);
+                for (var i = atIndex; i < end; i++)
+                    _pages[i].IsSelected = true;
+                GoToPage(atIndex);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            var reason = ex is PdfOpenException or PdfEditException
+                ? ex.Message
+                : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível inserir as páginas.\n\n{reason}");
             return false;
         }
         finally

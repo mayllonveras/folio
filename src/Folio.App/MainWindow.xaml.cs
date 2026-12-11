@@ -33,6 +33,7 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         _viewModel.FilePicker = PickFile;
+        _viewModel.ImportPagesPicker = PickImportPages;
         _viewModel.SaveFilePicker = PickSaveFile;
         _viewModel.UnsavedChangesPrompt = ConfirmUnsavedChanges;
         _viewModel.PrintHandler = PrintAsync;
@@ -122,6 +123,33 @@ public partial class MainWindow : Window
         };
 
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    private ImportPagesSelection? PickImportPages(ImportPagesRequest request)
+    {
+        var sourcePath = request.InitialSourcePath;
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            var fileDialog = new OpenFileDialog
+            {
+                Title = "Inserir páginas de outro PDF",
+                Filter = "Documentos PDF (*.pdf)|*.pdf|Todos os arquivos (*.*)|*.*",
+                CheckFileExists = true,
+            };
+            if (fileDialog.ShowDialog(this) != true)
+                return null;
+            sourcePath = fileDialog.FileName;
+        }
+
+        using var importVm = ImportPagesViewModel.Open(
+            sourcePath,
+            request.TargetPageCount,
+            request.DefaultInsertIndex,
+            _viewModel.DpiScale);
+        if (importVm.SourcePages.Count == 0)
+            return null;
+
+        return ImportPagesDialog.Show(this, importVm);
     }
 
     private string? PickSaveFile(string? currentPath)
@@ -253,16 +281,93 @@ public partial class MainWindow : Window
     protected override void OnPreviewDragOver(DragEventArgs e)
     {
         base.OnPreviewDragOver(e);
-        e.Effects = GetDroppedPdf(e) is not null ? DragDropEffects.Copy : DragDropEffects.None;
+        if (GetDroppedPdf(e) is null)
+        {
+            HideThumbnailDropIndicator();
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        if (_viewModel.HasDocument && _viewModel.IsSidebarShown && IsPointInside(ThumbnailSidebar, e))
+        {
+            var (_, indicatorY) = GetThumbnailDropTarget(e);
+            ShowThumbnailDropIndicator(indicatorY);
+        }
+        else
+        {
+            HideThumbnailDropIndicator();
+        }
+
+        e.Effects = DragDropEffects.Copy;
         e.Handled = true;
+    }
+
+    protected override void OnPreviewDragLeave(DragEventArgs e)
+    {
+        base.OnPreviewDragLeave(e);
+        HideThumbnailDropIndicator();
     }
 
     protected override async void OnDrop(DragEventArgs e)
     {
         base.OnDrop(e);
-        if (GetDroppedPdf(e) is { } path)
+        var dropOnThumbnails = _viewModel.HasDocument
+            && _viewModel.IsSidebarShown
+            && IsPointInside(ThumbnailSidebar, e);
+        var (insertIndex, _) = dropOnThumbnails ? GetThumbnailDropTarget(e) : (0, 0.0);
+        HideThumbnailDropIndicator();
+
+        if (GetDroppedPdf(e) is not { } path) return;
+
+        if (dropOnThumbnails)
+            await _viewModel.InsertPagesFromFileAtAsync(path, insertIndex);
+        else
             await _viewModel.OpenAsync(path);
     }
+
+    private static bool IsPointInside(FrameworkElement element, DragEventArgs e)
+    {
+        if (!element.IsVisible) return false;
+        var pos = e.GetPosition(element);
+        return pos.X >= 0 && pos.Y >= 0 && pos.X <= element.ActualWidth && pos.Y <= element.ActualHeight;
+    }
+
+    private (int InsertIndex, double IndicatorY) GetThumbnailDropTarget(DragEventArgs e)
+    {
+        var y = e.GetPosition(ThumbnailList).Y;
+        var lastBottom = 4.0;
+        var lastIndex = 0;
+
+        for (var i = 0; i < _viewModel.Pages.Count; i++)
+        {
+            if (ThumbnailList.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem item || !item.IsVisible)
+                continue;
+
+            var topLeft = item.TranslatePoint(new Point(0, 0), ThumbnailList);
+            var height = item.ActualHeight;
+            var mid = topLeft.Y + height / 2.0;
+            if (y < mid)
+                return (i, Math.Max(2, topLeft.Y - 1));
+
+            lastBottom = topLeft.Y + height;
+            lastIndex = i + 1;
+        }
+
+        return (_viewModel.Pages.Count > 0 ? Math.Clamp(lastIndex, 0, _viewModel.Pages.Count) : 0,
+            Math.Max(2, Math.Min(ThumbnailList.ActualHeight - 4, lastBottom + 1)));
+    }
+
+    private void ShowThumbnailDropIndicator(double y)
+    {
+        ThumbnailDropIndicator.Width = Math.Max(0, ThumbnailSidebar.ActualWidth - 16);
+        Canvas.SetLeft(ThumbnailDropIndicator, 8);
+        Canvas.SetTop(ThumbnailDropIndicator, y);
+        ThumbnailDropIndicator.Visibility = Visibility.Visible;
+    }
+
+    private void HideThumbnailDropIndicator()
+        => ThumbnailDropIndicator.Visibility = Visibility.Collapsed;
 
     private static string? GetDroppedPdf(DragEventArgs e)
         => e.Data.GetData(DataFormats.FileDrop) is string[] files
