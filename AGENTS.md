@@ -23,14 +23,16 @@ do macOS para PDF. Escopo inicial:
 - C# / .NET 8, **WPF** (confirmado pelo usuário). Solução `Folio.sln`:
   - `src/Folio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
     zoom e a página atual; `PageViewModel` renderiza a imagem e a miniatura sob demanda;
-    `PageImageRenderer` renderiza fora da thread da interface;
+    `PageLayout` faz os cálculos de posição, zoom e rolagem (sem WPF, com testes); `PageImageRenderer` renderiza
+    fora da thread da interface;
   - `src/Folio.Core`: sem UI. `EditableDocument` (documento editável em memória; só conhece o motor pela
     interface `IPdfEditor`), com os motores `PdfSharpEditor` (usa `PdfOperations`), `PdfiumEditor` e
     `FallbackPdfEditor`, que tenta o primeiro e, se ele lançar `PdfEditException`, o segundo. O motor padrão
     é `EditableDocument.DefaultEditor` = PDFsharp e, como alternativa, PDFium. `PdfRenderer` abre e renderiza
     com o PDFium;
   - `tests/Folio.Core.Tests`: testes xUnit do Core, inclusive a ida e volta com PDFs variados;
-  - `tests/Folio.App.Tests`: testes xUnit do app (`PageViewModel` e a atualização incremental do `MainViewModel`).
+  - `tests/Folio.App.Tests`: testes xUnit do app (`PageViewModel`, `PageLayout`, zoom/rolagem e a atualização
+    incremental do `MainViewModel`).
 - Exibição de PDF: **PDFium chamado direto por `DllImport`** (`PdfiumNative.cs`). O pacote `Docnet.Core`
   é usado apenas para trazer o `pdfium.dll`. **Não use o `DocLib`/`IDocReader` do Docnet**: ao fechar um
   documento ele derrubava o processo com `AccessViolationException` em `FPDF_ExitFormFillEnvironment`
@@ -107,12 +109,12 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Para… | Arquivos, nesta ordem | Testes |
 | --- | --- | --- |
 | Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`/`PdfOperations`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
-| Zoom, rolagem, páginas visíveis | `MainViewModel` (cálculos) e `MainWindow.xaml.cs` (só o que é visual) | `MainViewModelEditingTests`; ver #41 |
+| Zoom, rolagem, páginas visíveis | `PageLayout` (cálculos: posições, página numa altura, ajuste à largura, âncora do zoom, páginas ativas), `MainViewModel` (só coordena) e `MainWindow.xaml.cs` (só o que é visual) | `PageLayoutTests`, `MainViewModelViewportTests` |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
 
-As issues #41, #42 e #43 vão encurtar a primeira linha; ao concluí-las, atualize esta tabela.
+As issues #42 e #43 vão encurtar a primeira linha; ao concluí-las, atualize esta tabela.
 
 ### Princípios
 
