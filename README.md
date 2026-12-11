@@ -27,6 +27,19 @@ dotnet test Folio.sln
 dotnet run --project src/Folio.App -- caminho\arquivo.pdf
 ```
 
+## Gerar o executável (Folio.exe)
+
+Para ter um `Folio.exe` da versão mais recente da `main`, pronto para rodar ou copiar para outro computador,
+dê dois cliques em `publicar.cmd`, na raiz do repositório (ou rode `.\publicar.ps1` no PowerShell). Precisa do
+[git](https://git-scm.com/download/win) e do [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (x64).
+
+O script baixa a `main` do GitHub, compila numa cópia temporária (sem tocar nas suas alterações locais) e gera
+`publish\Folio.exe`, um arquivo único que roda em qualquer Windows x64 sem o .NET instalado. O `publish\versao.txt`
+diz de qual commit ele saiu. Opções: `-Local` compila a pasta como está, com as suas alterações; `-Abrir` abre o
+Folio ao terminar.
+
+Para só atualizar, compilar e abrir o app durante o desenvolvimento, use o `abrir-folio.bat`.
+
 ## Logo
 
 Os arquivos da logo ficam em:
