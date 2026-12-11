@@ -102,11 +102,13 @@ script o renomeia. O `abrir-folio.bat` só atualiza, compila em Release e abre o
   (`Graphics.CopyFromScreen` com o processo marcado como DPI-aware). Teclas via `SendKeys`; cliques via
   `mouse_event`. Esta máquina usa escala de 200%: os pixels da captura são o dobro das unidades do WPF.
 - **Limitações conhecidas:** a lista de páginas não é virtualizada (3000 páginas usam ~360 MB ao abrir e chegam
-  a ~680 MB navegando); PDFs protegidos por senha ainda não abrem (mostra mensagem clara).
+  a ~680 MB navegando); PDFs protegidos por senha ainda não abrem (mostra mensagem clara); o histórico de
+  desfazer/refazer por documento é limitado a 50 passos e 128 MB (`EditableDocument.DefaultMaxUndoSteps` e
+  `DefaultMaxHistoryBytes`), descartando os passos mais antigos ao exceder.
 
 ### Atalhos
 
-Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+P imprimir (Esc cancela) · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
+Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+P imprimir (Esc cancela) · Ctrl+Z desfazer · Ctrl+Shift+Z / Ctrl+Y refazer · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
 Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação ou páginas selecionadas · arrastar um PDF para a janela abre.
 
 ## Arquitetura e boas práticas
@@ -120,6 +122,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Para… | Arquivos, nesta ordem | Testes |
 | --- | --- | --- |
 | Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` (`ReconcilePages` atualiza a lista automaticamente) | `PdfSharpEditorTests`, `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
+| Desfazer e refazer | `DocumentChange.Invert` → `EditableDocument` (`UndoAsync`, `RedoAsync`, limites de histórico) → `MainViewModel` (`UndoCommand`, `RedoCommand`) → `MainWindow.xaml` / `MainWindow.xaml.cs` | `UndoRedoTests`, `MainViewModelUndoRedoTests` |
 | Salvar, Salvar como, confirmação ao fechar/trocar | `AtomicFileWriter`, `PdfSaveException`, `EditableDocument` → `MainViewModel` → `MainWindow.xaml.cs`, `UnsavedChangesDialog` | `DocumentSaveTests`, `MainViewModelSavingTests` |
 | Zoom, rolagem, páginas visíveis | `PageLayout` (cálculos: posições, página numa altura, ajuste à largura, âncora do zoom, páginas ativas), `MainViewModel` (só coordena) e `MainWindow.xaml.cs` (só o que é visual) | `PageLayoutTests`, `MainViewModelViewportTests` |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
