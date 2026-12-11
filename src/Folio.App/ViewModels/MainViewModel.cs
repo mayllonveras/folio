@@ -129,10 +129,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             () => _ = InsertPagesFromFileAsync(before: true),
             () => HasDocument && !_isBusy);
         InsertImageFromFileCommand = new RelayCommand(
-            BeginInsertImageFromFile,
+            () => _ = BeginInsertImageFromFileAsync(),
             () => HasDocument && !_isBusy);
         InsertImageFromClipboardCommand = new RelayCommand(
-            BeginInsertImageFromClipboard,
+            () => _ = BeginInsertImageFromClipboardAsync(),
             () => HasDocument && !_isBusy);
         CommitPendingImageCommand = new RelayCommand(
             () => _ = CommitPendingImageAsync(),
@@ -578,7 +578,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync(tab))
+            if (!await CommitPendingWorkCoreAsync(tab))
                 return false;
 
             var anchorIndex = FindAnchorPageIndex(tab, preferLast: !before);
@@ -642,7 +642,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync(tab))
+            if (!await CommitPendingWorkCoreAsync(tab))
                 return false;
 
             var selection = ImportPagesPicker?.Invoke(
@@ -917,7 +917,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync(tab))
+            if (!await CommitPendingWorkCoreAsync(tab))
                 return;
 
             var name = string.IsNullOrWhiteSpace(tab.Document.FilePath) ? "Documento" : Path.GetFileName(tab.Document.FilePath);
@@ -968,9 +968,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private async Task<bool> CommitPendingWorkCoreAsync(DocumentTabViewModel tab)
+        => await CommitActiveEditorCoreAsync(tab) && await CommitPendingImageCoreAsync(tab);
+
     private async Task<bool> SaveCoreAsync(DocumentTabViewModel tab)
     {
-        if (!await CommitActiveEditorCoreAsync(tab))
+        if (!await CommitPendingWorkCoreAsync(tab))
             return false;
 
         if (string.IsNullOrWhiteSpace(tab.Document.FilePath))
@@ -981,7 +984,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task<bool> SaveAsCoreAsync(DocumentTabViewModel tab)
     {
-        if (!await CommitActiveEditorCoreAsync(tab))
+        if (!await CommitPendingWorkCoreAsync(tab))
             return false;
 
         var path = SaveFilePicker?.Invoke(tab.Document.FilePath);
@@ -1018,6 +1021,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 return await SaveCoreAsync(tab);
             case UnsavedChangesChoice.Discard:
                 CancelActiveEditor(tab);
+                ClearPendingImage(tab);
                 return true;
             default:
                 return false;
@@ -1973,26 +1977,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     // ---- Inserção de imagem na página atual ----
 
     /// <summary>Pede ao usuário um arquivo de imagem e inicia o posicionamento sobre a página atual.</summary>
-    public void BeginInsertImageFromFile()
+    public async Task<bool> BeginInsertImageFromFileAsync()
     {
-        if (_activeTab is null || _isBusy || PickImageFromFile is null) return;
+        if (_activeTab is null || _isBusy || PickImageFromFile is null) return false;
 
         try
         {
             var data = PickImageFromFile();
-            if (data is not null)
-                BeginPlaceImage(data);
+            if (data is null) return false;
+            return await BeginPlaceImageAsync(data);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             ErrorOccurred?.Invoke($"Não foi possível carregar a imagem.\n\n{ex.Message}");
+            return false;
         }
     }
 
     /// <summary>Lê uma imagem da área de transferência e inicia o posicionamento sobre a página atual.</summary>
-    public void BeginInsertImageFromClipboard()
+    public async Task<bool> BeginInsertImageFromClipboardAsync()
     {
-        if (_activeTab is null || _isBusy || ReadImageFromClipboard is null) return;
+        if (_activeTab is null || _isBusy || ReadImageFromClipboard is null) return false;
 
         try
         {
@@ -2000,22 +2005,42 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (data is null)
             {
                 StatusNotificationRequested?.Invoke("Nenhuma imagem na área de transferência.");
-                return;
+                return false;
             }
 
-            BeginPlaceImage(data);
+            return await BeginPlaceImageAsync(data);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             ErrorOccurred?.Invoke($"Não foi possível ler a imagem da área de transferência.\n\n{ex.Message}");
+            return false;
         }
     }
 
-    /// <summary>Coloca <paramref name="data"/> sobre a página atual para o usuário mover e redimensionar antes de gravar.</summary>
-    public void BeginPlaceImage(PendingImageData data)
+    /// <summary>
+    /// Coloca <paramref name="data"/> sobre a página atual para o usuário mover e redimensionar antes de gravar.
+    /// Se já houver uma imagem pendente, conclui a inserção dela antes de posicionar a nova.
+    /// </summary>
+    public async Task<bool> BeginPlaceImageAsync(PendingImageData data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return;
+        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return false;
+
+        if (tab.PendingImage is not null)
+        {
+            _isBusy = true;
+            CommandManager.InvalidateRequerySuggested();
+            try
+            {
+                if (!await CommitPendingImageCoreAsync(tab))
+                    return false;
+            }
+            finally
+            {
+                _isBusy = false;
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
 
         if (tab.ActiveEditor is not null)
             CancelActiveEditor(tab);
@@ -2024,7 +2049,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (_isAreaSelectionMode)
             IsAreaSelectionMode = false;
         ClearAreaSelection(tab);
-        ClearPendingImage(tab);
 
         var pageIndex = Math.Clamp(tab.CurrentPageIndex, 0, tab.Pages.Count - 1);
         var page = tab.Pages[pageIndex];
@@ -2075,10 +2099,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         tab.PendingImage = placement;
         page.PendingImage = placement;
+        tab.NotifyUnsavedChangesChanged();
 
         Raise(nameof(PendingImage));
         Raise(nameof(HasPendingImage));
+        Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(Title));
         CommandManager.InvalidateRequerySuggested();
+        StatusNotificationRequested?.Invoke("Posicione a imagem e clique em \"Inserir imagem\" (Enter) para concluir.");
+        return true;
     }
 
     /// <summary>Move a imagem pendente dentro dos limites da página.</summary>
@@ -2110,11 +2139,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// <summary>Grava a imagem pendente na página atual do PDF e fecha a camada de posicionamento.</summary>
     public async Task<bool> CommitPendingImageAsync()
     {
-        if (_activeTab is not { } tab || tab.PendingImage is not { } pending || _isBusy)
+        if (_activeTab is not { } tab || tab.PendingImage is null || _isBusy)
             return false;
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await CommitPendingImageCoreAsync(tab);
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private async Task<bool> CommitPendingImageCoreAsync(DocumentTabViewModel tab)
+    {
+        if (tab.PendingImage is not { } pending)
+            return true;
+
         try
         {
             var pageIndex = pending.PageIndex;
@@ -2134,11 +2179,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             ErrorOccurred?.Invoke($"Não foi possível inserir a imagem.\n\n{reason}");
             return false;
         }
-        finally
-        {
-            _isBusy = false;
-            CommandManager.InvalidateRequerySuggested();
-        }
     }
 
     /// <summary>Cancela a inserção da imagem pendente sem alterar o PDF.</summary>
@@ -2155,11 +2195,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (pending.PageIndex >= 0 && pending.PageIndex < tab.Pages.Count)
             tab.Pages[pending.PageIndex].PendingImage = null;
         tab.PendingImage = null;
+        tab.NotifyUnsavedChangesChanged();
 
         if (ReferenceEquals(tab, _activeTab))
         {
             Raise(nameof(PendingImage));
             Raise(nameof(HasPendingImage));
+            Raise(nameof(HasUnsavedChanges));
+            Raise(nameof(Title));
             CommandManager.InvalidateRequerySuggested();
         }
     }

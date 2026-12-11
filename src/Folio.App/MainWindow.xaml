@@ -636,9 +636,10 @@
                                             <Image Source="{Binding PendingImage.PreviewImage}"
                                                    Stretch="Fill"
                                                    RenderOptions.BitmapScalingMode="HighQuality"/>
-                                            <Border BorderBrush="{StaticResource AccentBrush}"
-                                                    BorderThickness="1.5"
-                                                    IsHitTestVisible="False"/>
+                                            <Rectangle Stroke="{StaticResource AccentBrush}"
+                                                       StrokeThickness="2"
+                                                       StrokeDashArray="4 2"
+                                                       IsHitTestVisible="False"/>
                                         </Grid>
 
                                         <Border Canvas.Left="{Binding PendingImage.HandleLeft}"
@@ -685,26 +686,41 @@
                                         <Border Canvas.Left="{Binding PendingImage.ActionBarLeft}"
                                                 Canvas.Top="{Binding PendingImage.ActionBarTop}"
                                                 Background="{StaticResource ToolbarBrush}"
-                                                BorderBrush="{StaticResource DividerBrush}"
-                                                BorderThickness="1"
+                                                BorderBrush="{StaticResource AccentBrush}"
+                                                BorderThickness="1.5"
                                                 CornerRadius="6"
-                                                Padding="2"
+                                                Padding="3"
                                                 Visibility="{Binding PendingImage.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}">
                                             <Border.Effect>
-                                                <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.18" Color="#000000"/>
+                                                <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.25" Color="#000000"/>
                                             </Border.Effect>
                                             <StackPanel Orientation="Horizontal">
-                                                <Button Style="{StaticResource ToolbarButton}"
-                                                        Padding="8,4" Margin="0"
+                                                <Button Padding="10,5" Margin="0"
+                                                        Cursor="Hand" Focusable="False"
                                                         Command="{Binding DataContext.CommitPendingImageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                        ToolTip="Inserir imagem na página (Enter)">
+                                                        ToolTip="Concluir inserção da imagem na página (Enter)">
+                                                    <Button.Template>
+                                                        <ControlTemplate TargetType="Button">
+                                                            <Border x:Name="Chrome" Background="{StaticResource AccentBrush}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="Chrome" Property="Opacity" Value="0.9"/>
+                                                                </Trigger>
+                                                                <Trigger Property="IsPressed" Value="True">
+                                                                    <Setter TargetName="Chrome" Property="Opacity" Value="0.78"/>
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Button.Template>
                                                     <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE73E;"/>
-                                                        <TextBlock Margin="6,0,0,0" FontSize="12" Text="Inserir"/>
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Foreground="White" Text="&#xE73E;"/>
+                                                        <TextBlock Margin="6,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="White" Text="Inserir imagem"/>
                                                     </StackPanel>
                                                 </Button>
                                                 <Button Style="{StaticResource ToolbarButton}"
-                                                        Padding="8,4" Margin="2,0,0,0"
+                                                        Padding="8,5" Margin="3,0,0,0"
                                                         Command="{Binding DataContext.CancelPendingImageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                         ToolTip="Cancelar inserção (Esc)">
                                                     <TextBlock FontSize="12" Text="Cancelar"/>

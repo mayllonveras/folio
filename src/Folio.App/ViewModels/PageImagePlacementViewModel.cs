@@ -19,8 +19,8 @@ public sealed class PageImagePlacementViewModel : ObservableObject
     public const double HandleSize = 10;
     private const double HandleHalfSize = HandleSize / 2.0;
     private const double MinSizePoints = 16.0;
-    private const double ActionBarWidth = 176;
-    private const double ActionBarHeight = 34;
+    private const double ActionBarWidth = 216;
+    private const double ActionBarHeight = 36;
     private const double ActionBarGap = 6;
     private const double ActionBarMargin = 4;
 
