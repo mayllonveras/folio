@@ -1770,7 +1770,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         double topPoints,
         double widthPoints,
         double heightPoints,
-        bool isDragging = true)
+        bool isDragging = true,
+        bool isResizing = false)
     {
         if (_activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
 
@@ -1784,7 +1785,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         if (tab.AreaSelection is { } current && current.PageIndex == pageIndex)
         {
-            current.UpdateBounds(left, top, width, height, page.WidthPoints, page.HeightPoints, isDragging);
+            current.UpdateBounds(left, top, width, height, page.WidthPoints, page.HeightPoints, isDragging, isResizing);
             current.UpdateViewport(tab.ScrollOffset, _viewportHeight, page.Top);
             return;
         }
@@ -1804,7 +1805,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             tab.ScrollOffset,
             _viewportHeight,
             page.Top,
-            isDragging);
+            isDragging,
+            isResizing);
         tab.AreaSelection = selection;
         page.AreaSelection = selection;
 
@@ -1846,7 +1848,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var width = Math.Abs(currentX - anchorX);
         var height = Math.Abs(currentY - anchorY);
 
-        UpdateAreaSelection(pageIndex, left, top, width, height, isDragging);
+        UpdateAreaSelection(pageIndex, left, top, width, height, isDragging, isResizing: isDragging);
     }
 
     private void SyncAreaSelectionViewport(DocumentTabViewModel tab)

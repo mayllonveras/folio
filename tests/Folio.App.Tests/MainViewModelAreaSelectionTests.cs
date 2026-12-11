@@ -135,6 +135,8 @@ public sealed class MainViewModelAreaSelectionTests : IDisposable
         Assert.Equal(30, vm.AreaSelection.Top);
         Assert.Equal(130, vm.AreaSelection.Width);
         Assert.Equal(110, vm.AreaSelection.Height);
+        Assert.False(vm.AreaSelection.ShowActionBar);
+        Assert.True(vm.AreaSelection.ShowHandles);
 
         // Arrastar o canto além do canto oposto inverte a seleção sem quebrar.
         vm.ResizeAreaSelection(0, anchorX, anchorY, 200, 180, isDragging: false);
