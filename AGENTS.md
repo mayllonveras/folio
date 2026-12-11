@@ -100,8 +100,8 @@ dotnet run --project src/Folio.App -- caminho\arquivo.pdf
 
 ### Atalhos
 
-Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
-Home/End primeira/última página · PageUp/PageDown rolar · arrastar um PDF para a janela abre.
+Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
+Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação selecionada · arrastar um PDF para a janela abre.
 
 ## Arquitetura e boas práticas
 
@@ -117,7 +117,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Salvar, Salvar como, confirmação ao fechar/trocar | `AtomicFileWriter`, `PdfSaveException`, `EditableDocument` → `MainViewModel` → `MainWindow.xaml.cs`, `UnsavedChangesDialog` | `DocumentSaveTests`, `MainViewModelSavingTests` |
 | Zoom, rolagem, páginas visíveis | `MainViewModel` (cálculos) e `MainWindow.xaml.cs` (só o que é visual) | `MainViewModelEditingTests`; ver #41 |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
-| Anotações (destaque, texto) | `PdfAnnotations` (coordenadas em pontos do PDF, origem embaixo à esquerda) | `PdfAnnotationsTests` |
+| Anotações (destaque, texto) | `PdfAnnotations` (coordenadas em pontos do PDF e conversão visual) → `EditableDocument` → `TextAnnotationViewModel`, `PageViewModel`, `MainViewModel` → `MainWindow.xaml` / `MainWindow.xaml.cs` | `PdfAnnotationsTests`, `MainViewModelAnnotationTests` |
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
 

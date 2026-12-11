@@ -14,6 +14,13 @@ public partial class MainWindow : Window
     private readonly MainViewModel _viewModel = new();
     private bool _allowClose;
     private bool _isClosingPromptActive;
+    private TextBox? _currentInlineTextBox;
+    private TextAnnotationViewModel? _draggingAnnotation;
+    private Point _dragStartPoint;
+    private double _dragStartLeft;
+    private double _dragStartTop;
+    private double _dragStartWidth;
+    private bool _isResizingAnnotation;
 
     public MainWindow()
     {
@@ -30,6 +37,7 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.OpenCommand, Key.O);
         AddKeyBinding(_viewModel.SaveCommand, Key.S);
         AddKeyBinding(_viewModel.SaveAsCommand, Key.S, ModifierKeys.Control | ModifierKeys.Shift);
+        AddKeyBinding(_viewModel.ToggleAnnotationModeCommand, Key.A, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.OemPlus);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.Add);
         AddKeyBinding(_viewModel.ZoomOutCommand, Key.OemMinus);
@@ -156,8 +164,11 @@ public partial class MainWindow : Window
     private void PageScroller_ScrollChanged(object sender, ScrollChangedEventArgs e)
         => _viewModel.SetViewport(PageScroller.VerticalOffset, PageScroller.ViewportWidth, PageScroller.ViewportHeight);
 
-    private void PageScroller_PreviewKeyDown(object sender, KeyEventArgs e)
+    private async void PageScroller_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // Enquanto digita na caixa de texto, todas as teclas ficam para o TextBox (Home/End/Delete/Esc).
+        if (Keyboard.FocusedElement is TextBox) return;
+
         // Como no Preview: Home e End vão para a primeira e a última página. (O ScrollViewer do WPF
         // usaria essas teclas para rolar na horizontal quando há barra horizontal.)
         if (Keyboard.Modifiers != ModifierKeys.None) return;
@@ -172,7 +183,214 @@ public partial class MainWindow : Window
                 _viewModel.GoToLastPage();
                 e.Handled = true;
                 break;
+            case Key.Delete when _viewModel.HasSelectedAnnotation:
+                e.Handled = true;
+                await _viewModel.DeleteSelectedAnnotationAsync();
+                break;
+            case Key.Escape when _viewModel.HasSelectedAnnotation:
+                _viewModel.SelectAnnotation(null);
+                e.Handled = true;
+                break;
         }
+    }
+
+    // ---- Anotações na página ----
+
+    private async void ColorSwatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: AnnotationColorOption option })
+            await _viewModel.SetAnnotationColorAsync(option.Color);
+    }
+
+    private void FontSizeCombo_DropDownClosed(object? sender, EventArgs e)
+    {
+        if (_currentInlineTextBox is { IsVisible: true } tb)
+            Dispatcher.BeginInvoke(() => tb.Focus(), System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private async void PageOverlay_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Canvas canvas || canvas.DataContext is not PageViewModel page) return;
+
+        if (_viewModel.HasActiveEditor)
+        {
+            e.Handled = true;
+            await _viewModel.CommitActiveEditorAsync();
+            PageScroller.Focus();
+            return;
+        }
+
+        if (_viewModel.SelectedTool == AnnotationTool.Text)
+        {
+            var pos = e.GetPosition(canvas);
+            var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+            if (scale > 0)
+            {
+                _viewModel.BeginNewTextAt(page.Index, pos.X / scale, pos.Y / scale);
+                e.Handled = true;
+            }
+        }
+        else
+        {
+            _viewModel.SelectAnnotation(null);
+            PageScroller.Focus();
+        }
+    }
+
+    private async void AnnotationBox_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not TextAnnotationViewModel annotation)
+            return;
+
+        e.Handled = true;
+
+        if (_viewModel.HasActiveEditor)
+            await _viewModel.CommitActiveEditorAsync();
+
+        if (e.ClickCount >= 2)
+        {
+            _viewModel.BeginEditAnnotation(annotation);
+            return;
+        }
+
+        _viewModel.SelectAnnotation(annotation);
+        PageScroller.Focus();
+
+        _draggingAnnotation = annotation;
+        _isResizingAnnotation = false;
+        _dragStartPoint = e.GetPosition(PageScroller);
+        _dragStartLeft = annotation.Left;
+        _dragStartTop = annotation.Top;
+        _dragStartWidth = annotation.Width;
+        element.CaptureMouse();
+    }
+
+    private void AnnotationBox_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_draggingAnnotation is null || _isResizingAnnotation || sender is not FrameworkElement element || !element.IsMouseCaptured)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0) || _draggingAnnotation.PageIndex < 0 || _draggingAnnotation.PageIndex >= _viewModel.Pages.Count)
+            return;
+
+        var current = e.GetPosition(PageScroller);
+        var dx = (current.X - _dragStartPoint.X) / scale;
+        var dy = (current.Y - _dragStartPoint.Y) / scale;
+        var page = _viewModel.Pages[_draggingAnnotation.PageIndex];
+        var left = Math.Clamp(_dragStartLeft + dx, 4, Math.Max(4, page.WidthPoints - _draggingAnnotation.Width - 4));
+        var top = Math.Clamp(_dragStartTop + dy, 4, Math.Max(4, page.HeightPoints - Math.Max(16, _draggingAnnotation.Height)));
+        _draggingAnnotation.PreviewBounds(left, top, _draggingAnnotation.Width);
+    }
+
+    private async void AnnotationBox_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_draggingAnnotation is null || _isResizingAnnotation || sender is not FrameworkElement element)
+            return;
+
+        var target = _draggingAnnotation;
+        _draggingAnnotation = null;
+        if (element.IsMouseCaptured) element.ReleaseMouseCapture();
+        e.Handled = true;
+
+        if (Math.Abs(target.Left - _dragStartLeft) > 0.5 || Math.Abs(target.Top - _dragStartTop) > 0.5)
+            await _viewModel.MoveOrResizeAnnotationAsync(target, target.Left, target.Top, target.Width);
+    }
+
+    private async void ResizeHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not TextAnnotationViewModel annotation)
+            return;
+
+        e.Handled = true;
+        if (_viewModel.HasActiveEditor)
+            await _viewModel.CommitActiveEditorAsync();
+
+        _viewModel.SelectAnnotation(annotation);
+        _draggingAnnotation = annotation;
+        _isResizingAnnotation = true;
+        _dragStartPoint = e.GetPosition(PageScroller);
+        _dragStartLeft = annotation.Left;
+        _dragStartTop = annotation.Top;
+        _dragStartWidth = annotation.Width;
+        element.CaptureMouse();
+    }
+
+    private void ResizeHandle_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_draggingAnnotation is null || !_isResizingAnnotation || sender is not FrameworkElement element || !element.IsMouseCaptured)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0) || _draggingAnnotation.PageIndex < 0 || _draggingAnnotation.PageIndex >= _viewModel.Pages.Count)
+            return;
+
+        var current = e.GetPosition(PageScroller);
+        var dx = (current.X - _dragStartPoint.X) / scale;
+        var page = _viewModel.Pages[_draggingAnnotation.PageIndex];
+        var maxWidth = Math.Max(40, page.WidthPoints - _dragStartLeft - 4);
+        var width = Math.Clamp(_dragStartWidth + dx, 40, maxWidth);
+        _draggingAnnotation.PreviewBounds(_dragStartLeft, _dragStartTop, width);
+    }
+
+    private async void ResizeHandle_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_draggingAnnotation is null || !_isResizingAnnotation || sender is not FrameworkElement element)
+            return;
+
+        var target = _draggingAnnotation;
+        _draggingAnnotation = null;
+        _isResizingAnnotation = false;
+        if (element.IsMouseCaptured) element.ReleaseMouseCapture();
+        e.Handled = true;
+
+        if (Math.Abs(target.Width - _dragStartWidth) > 0.5)
+            await _viewModel.MoveOrResizeAnnotationAsync(target, target.Left, target.Top, target.Width);
+    }
+
+    private void InlineTextBox_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is not TextBox tb) return;
+        if (e.NewValue is true)
+        {
+            _currentInlineTextBox = tb;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!tb.IsVisible) return;
+                tb.Focus();
+                tb.CaretIndex = tb.Text.Length;
+            }, System.Windows.Threading.DispatcherPriority.Input);
+        }
+        else if (ReferenceEquals(_currentInlineTextBox, tb))
+        {
+            _currentInlineTextBox = null;
+        }
+    }
+
+    private async void InlineTextBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            _viewModel.CancelActiveEditor();
+            PageScroller.Focus();
+        }
+        else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            await _viewModel.CommitActiveEditorAsync();
+            PageScroller.Focus();
+        }
+    }
+
+    private async void InlineTextBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        // Trocar tamanho da fonte na barra de anotação tira o foco do TextBox temporariamente: não fecha o editor.
+        if (AnnotationToolbar.IsKeyboardFocusWithin || FontSizeCombo.IsDropDownOpen)
+            return;
+
+        if (_viewModel.HasActiveEditor)
+            await _viewModel.CommitActiveEditorAsync();
     }
 
     private void PageScroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)

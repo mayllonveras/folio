@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -39,6 +40,7 @@ public sealed class PageViewModel : ObservableObject
     private double _displayHeight;
     private ImageSource? _image;
     private ImageSource? _thumbnail;
+    private ActiveTextEditorViewModel? _activeEditor;
 
     public PageViewModel(int index, PdfPageSize size, IPageImageProvider provider)
     {
@@ -84,12 +86,39 @@ public sealed class PageViewModel : ObservableObject
 
     public ImageSource? Thumbnail { get => _thumbnail; private set => Set(ref _thumbnail, value); }
 
+    /// <summary>Anotações de texto livre desta página, posicionadas em coordenadas visuais.</summary>
+    public ObservableCollection<TextAnnotationViewModel> Annotations { get; } = new();
+
+    /// <summary>Editor de texto inline aberto sobre esta página, ou <c>null</c>.</summary>
+    public ActiveTextEditorViewModel? ActiveEditor
+    {
+        get => _activeEditor;
+        internal set
+        {
+            if (!Set(ref _activeEditor, value)) return;
+            Raise(nameof(HasActiveEditor));
+        }
+    }
+
+    public bool HasActiveEditor => _activeEditor is not null;
+
+    /// <summary>Substitui as anotações de texto exibidas sobre esta página.</summary>
+    public void SetAnnotations(IReadOnlyList<FreeTextAnnotation> items)
+    {
+        Annotations.Clear();
+        foreach (var item in items)
+            Annotations.Add(new TextAnnotationViewModel(_index, item, _zoom));
+    }
+
     /// <summary>Muda o zoom (1.0 = 100%). Se a página estiver ativa, renderiza de novo após uma pequena pausa.</summary>
     public void ApplyZoom(double zoom)
     {
         _zoom = zoom;
         DisplayWidth = WidthPoints * zoom * DipPerPoint;
         DisplayHeight = HeightPoints * zoom * DipPerPoint;
+        foreach (var annotation in Annotations)
+            annotation.ApplyZoom(zoom);
+        _activeEditor?.ApplyZoom(zoom);
         _pageSlot.Refresh(delayMilliseconds: 150);
     }
 
@@ -104,6 +133,11 @@ public sealed class PageViewModel : ObservableObject
         _index = newIndex;
         Raise(nameof(Index));
         Raise(nameof(Number));
+
+        foreach (var annotation in Annotations)
+            annotation.PageIndex = newIndex;
+        if (_activeEditor is not null)
+            _activeEditor.PageIndex = newIndex;
 
         _pageSlot.OnIndexChanged();
         _thumbnailSlot.OnIndexChanged();
@@ -125,6 +159,17 @@ public sealed class PageViewModel : ObservableObject
         _zoom = zoom;
         DisplayWidth = WidthPoints * zoom * DipPerPoint;
         DisplayHeight = HeightPoints * zoom * DipPerPoint;
+
+        foreach (var annotation in Annotations)
+        {
+            annotation.PageIndex = newIndex;
+            annotation.ApplyZoom(zoom);
+        }
+        if (_activeEditor is not null)
+        {
+            _activeEditor.PageIndex = newIndex;
+            _activeEditor.ApplyZoom(zoom);
+        }
 
         InvalidateImages();
     }
@@ -151,6 +196,8 @@ public sealed class PageViewModel : ObservableObject
     /// <summary>Cancela tudo e libera as imagens. Chamado quando o documento é fechado ou a página é removida.</summary>
     public void Shutdown()
     {
+        ActiveEditor = null;
+        Annotations.Clear();
         _pageSlot.Deactivate();
         _thumbnailSlot.Deactivate();
     }

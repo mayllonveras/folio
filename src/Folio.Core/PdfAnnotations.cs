@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using PdfSharp.Pdf;
+using PdfSharp.Pdf.Advanced;
 using PdfSharp.Pdf.IO;
 
 namespace Folio.Core;
@@ -16,7 +17,6 @@ public readonly record struct PdfColor(byte R, byte G, byte B)
 
 /// <summary>
 /// Retângulo em pontos no espaço da página do PDF: origem no canto <b>inferior</b> esquerdo, y cresce para cima.
-/// Quem converte da tela (pixels, zoom, rotação) é a interface (#11).
 /// </summary>
 public readonly record struct PdfRect(double Left, double Bottom, double Right, double Top)
 {
@@ -25,7 +25,21 @@ public readonly record struct PdfRect(double Left, double Bottom, double Right, 
 }
 
 /// <summary>
-/// Grava anotações padrão do PDF (destaque e texto livre) para que apareçam e continuem editáveis em outros leitores.
+/// Anotação de texto livre (<c>/FreeText</c>) descrita em coordenadas visuais da página: pontos com origem no canto
+/// <b>superior</b> esquerdo (y cresce para baixo), já considerando <c>/CropBox</c>, <c>/MediaBox</c> e <c>/Rotate</c>.
+/// </summary>
+public sealed record FreeTextAnnotation(
+    string Id,
+    double Left,
+    double Top,
+    double Width,
+    double Height,
+    string Text,
+    double FontSize,
+    PdfColor Color);
+
+/// <summary>
+/// Grava e lê anotações padrão do PDF (destaque e texto livre) para que apareçam e continuem editáveis em outros leitores.
 ///
 /// <para><b>Por que PDFsharp e não PDFium</b> (prova de conceito da #10): o PDFium cria a anotação, mas o
 /// <c>FPDFAnnot_SetAP</c> grava a aparência sem <c>/Resources</c>, então o texto de uma <c>FreeText</c> não tem fonte:
@@ -48,70 +62,159 @@ public static class PdfAnnotations
     /// <summary>Distância entre linhas, em múltiplos do tamanho da fonte.</summary>
     private const double LineSpacing = 1.15;
 
+    private const string FallbackIdPrefix = "__folio_idx:";
+
+    /// <summary>Calcula a altura total em pontos de uma caixa de texto para a largura e fonte informadas.</summary>
+    public static double MeasureFreeTextHeight(string text, double width, double fontSize)
+    {
+        ValidateFreeTextArgs(text, width, fontSize);
+        var lines = StandardFont.Wrap(text, fontSize, width - 2 * Padding);
+        var leading = fontSize * LineSpacing;
+        return 2 * Padding + (lines.Count - 1) * leading + (StandardFont.Ascent - StandardFont.Descent) * fontSize;
+    }
+
     /// <summary>
-    /// Acrescenta uma caixa de texto (<c>/FreeText</c>) com o canto superior esquerdo em (<paramref name="left"/>,
-    /// <paramref name="top"/>) e largura <paramref name="width"/>. O texto quebra linhas sozinho e a altura da caixa
-    /// cresce conforme o texto, como no Preview. Quebras de linha do próprio texto (<c>\n</c>) são respeitadas.
+    /// Acrescenta uma caixa de texto (<c>/FreeText</c>) em coordenadas do espaço da página do PDF (origem embaixo
+    /// à esquerda), com o canto superior esquerdo em (<paramref name="left"/>, <paramref name="top"/>) e largura
+    /// <paramref name="width"/>. O texto quebra linhas sozinho e a altura cresce conforme o texto, como no Preview.
     /// </summary>
     public static byte[] AddFreeText(
         ReadOnlyMemory<byte> pdf, int pageIndex, double left, double top, double width, string text,
         double fontSize = 12, PdfColor? color = null)
     {
-        ArgumentNullException.ThrowIfNull(text);
-        if (string.IsNullOrWhiteSpace(text))
-            throw new ArgumentException("O texto está vazio.", nameof(text));
-        if (!(fontSize > 0) || double.IsInfinity(fontSize))
-            throw new ArgumentOutOfRangeException(nameof(fontSize), fontSize, "O tamanho da fonte deve ser positivo.");
-        if (!(width > 2 * Padding) || double.IsInfinity(width))
-            throw new ArgumentOutOfRangeException(nameof(width), width, "A caixa de texto é estreita demais.");
+        ValidateFreeTextArgs(text, width, fontSize);
 
         var ink = color ?? PdfColor.Black;
         var lines = StandardFont.Wrap(text, fontSize, width - 2 * Padding);
         var leading = fontSize * LineSpacing;
         var height = 2 * Padding + (lines.Count - 1) * leading + (StandardFont.Ascent - StandardFont.Descent) * fontSize;
         var rect = new PdfRect(left, top - height, left + width, top);
-
-        // Aparência: a primeira linha de base fica abaixo do topo pela altura das maiúsculas da Helvetica.
-        var content = new StringBuilder();
-        content.Append("/Tx BMC q BT ")
-            .Append('/').Append(FontResourceName).Append(' ').Append(Num(fontSize)).Append(" Tf ")
-            .Append(Rgb(ink)).Append(" rg ")
-            .Append(Num(leading)).Append(" TL ")
-            .Append(Num(rect.Left + Padding)).Append(' ')
-            .Append(Num(rect.Top - Padding - StandardFont.Ascent * fontSize)).Append(" Td ");
-        var appearance = new List<byte>(Encoding.ASCII.GetBytes(content.ToString()));
-        for (var i = 0; i < lines.Count; i++)
-        {
-            if (i > 0) appearance.AddRange("T* "u8.ToArray());
-            appearance.Add((byte)'(');
-            appearance.AddRange(StandardFont.EncodeLiteral(lines[i]));
-            appearance.AddRange(") Tj "u8.ToArray());
-        }
-        appearance.AddRange("ET Q EMC"u8.ToArray());
+        var appearance = BuildFreeTextAppearance(lines, fontSize, ink, rect.Left, rect.Top);
 
         return Edit(pdf, pageIndex, (document, page) =>
         {
-            var font = new PdfDictionary(document);
-            font.Elements.SetName("/Type", "/Font");
-            font.Elements.SetName("/Subtype", "/Type1");
-            font.Elements.SetName("/BaseFont", "/Helvetica");
-            font.Elements.SetName("/Encoding", "/WinAnsiEncoding");
-            document.Internals.AddObject(font);
-
-            var fonts = new PdfDictionary(document);
-            fonts.Elements.SetReference("/" + FontResourceName, font);
-            var resources = new PdfDictionary(document);
-            resources.Elements["/Font"] = fonts;
-
-            var annotation = NewAnnotation(document, page, "/FreeText", rect, ink, text);
-            // Sem isto a borda padrão de uma FreeText é de 1 pt, e o Acrobat desenha um retângulo ao editar.
-            var border = new PdfDictionary(document);
-            border.Elements.SetInteger("/W", 0);
-            annotation.Elements["/BS"] = border;
-            annotation.Elements.SetString("/DA", $"/{FontResourceName} {Num(fontSize)} Tf {Rgb(ink)} rg");
-            annotation.Elements.SetInteger("/Q", 0); // alinhado à esquerda
-            SetAppearance(document, annotation, rect, resources, appearance.ToArray());
+            var annotation = NewAnnotation(document, page, "/FreeText", rect, ink, text, id: null);
+            ApplyFreeTextStyleAndAppearance(document, annotation, rect, rect, matrix: null, fontSize, ink, appearance);
         });
+    }
+
+    /// <summary>
+    /// Acrescenta uma caixa de texto (<c>/FreeText</c>) usando coordenadas <b>visuais</b> da página (pontos a partir
+    /// do canto superior esquerdo, já considerando <c>/CropBox</c>, <c>/MediaBox</c> e <c>/Rotate</c>).
+    /// </summary>
+    public static (byte[] Pdf, FreeTextAnnotation Annotation) AddFreeTextVisual(
+        ReadOnlyMemory<byte> pdf, int pageIndex, double left, double top, double width, string text,
+        double fontSize = 12, PdfColor? color = null)
+    {
+        ValidateFreeTextArgs(text, width, fontSize);
+
+        var ink = color ?? PdfColor.Black;
+        var lines = StandardFont.Wrap(text, fontSize, width - 2 * Padding);
+        var height = ComputeBoxHeight(lines.Count, fontSize);
+        var id = Guid.NewGuid().ToString("D");
+
+        var updated = Edit(pdf, pageIndex, (document, page) =>
+        {
+            var geom = PageGeometry.From(page);
+            var rect = geom.VisualToPdfRect(left, top, width, height);
+            var (bbox, matrix, appearance) = BuildVisualAppearance(lines, width, height, fontSize, ink, rect, geom.Rotate);
+
+            var annotation = NewAnnotation(document, page, "/FreeText", rect, ink, text, id);
+            ApplyFreeTextStyleAndAppearance(document, annotation, rect, bbox, matrix, fontSize, ink, appearance);
+        });
+
+        var created = new FreeTextAnnotation(id, left, top, width, height, text, fontSize, ink);
+        return (updated, created);
+    }
+
+    /// <summary>
+    /// Atualiza texto, posição, largura, tamanho da fonte e cor de uma anotação <c>/FreeText</c> existente,
+    /// usando coordenadas visuais da página.
+    /// </summary>
+    public static (byte[] Pdf, FreeTextAnnotation Annotation) UpdateFreeTextVisual(
+        ReadOnlyMemory<byte> pdf, int pageIndex, string annotationId,
+        double left, double top, double width, string text,
+        double fontSize = 12, PdfColor? color = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
+        ValidateFreeTextArgs(text, width, fontSize);
+
+        var ink = color ?? PdfColor.Black;
+        var lines = StandardFont.Wrap(text, fontSize, width - 2 * Padding);
+        var height = ComputeBoxHeight(lines.Count, fontSize);
+        var finalId = annotationId;
+
+        var updated = Edit(pdf, pageIndex, (document, page) =>
+        {
+            var (_, annotation) = FindAnnotationOrThrow(page, annotationId);
+            var geom = PageGeometry.From(page);
+            var rect = geom.VisualToPdfRect(left, top, width, height);
+            var (bbox, matrix, appearance) = BuildVisualAppearance(lines, width, height, fontSize, ink, rect, geom.Rotate);
+
+            // Se a anotação veio de um PDF externo sem /NM, atribuímos um identificador estável ao salvá-la.
+            var existingNm = annotation.Elements.GetString("/NM");
+            if (string.IsNullOrWhiteSpace(existingNm))
+            {
+                finalId = Guid.NewGuid().ToString("D");
+                annotation.Elements["/NM"] = new PdfString(finalId);
+            }
+            else
+            {
+                finalId = existingNm;
+            }
+
+            annotation.Elements["/Rect"] = ToPdfArray(document, rect);
+            annotation.Elements["/C"] = new PdfArray(document,
+                new PdfReal(ink.R / 255.0), new PdfReal(ink.G / 255.0), new PdfReal(ink.B / 255.0));
+            annotation.Elements["/M"] = new PdfString(PdfDate(DateTimeOffset.Now));
+            annotation.Elements["/Contents"] = new PdfString(text, PdfStringEncoding.Unicode);
+            ApplyFreeTextStyleAndAppearance(document, annotation, rect, bbox, matrix, fontSize, ink, appearance);
+        });
+
+        var result = new FreeTextAnnotation(finalId, left, top, width, height, text, fontSize, ink);
+        return (updated, result);
+    }
+
+    /// <summary>Remove a anotação com identificador <paramref name="annotationId"/> da página informada.</summary>
+    public static byte[] RemoveAnnotation(ReadOnlyMemory<byte> pdf, int pageIndex, string annotationId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
+
+        return Edit(pdf, pageIndex, (_, page) =>
+        {
+            var annots = page.Elements.GetArray("/Annots")
+                ?? throw new InvalidOperationException($"Anotação '{annotationId}' não encontrada na página {pageIndex + 1}.");
+            var (index, _) = FindAnnotationOrThrow(page, annotationId);
+            annots.Elements.RemoveAt(index);
+        });
+    }
+
+    /// <summary>Lista as anotações <c>/FreeText</c> da página <paramref name="pageIndex"/> em coordenadas visuais.</summary>
+    public static IReadOnlyList<FreeTextAnnotation> GetFreeTextAnnotations(ReadOnlyMemory<byte> pdf, int pageIndex)
+    {
+        using var document = PdfOperations.Open(pdf, PdfDocumentOpenMode.Import);
+        if (pageIndex < 0 || pageIndex >= document.PageCount)
+            throw new ArgumentOutOfRangeException(
+                nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {document.PageCount - 1}).");
+
+        return ReadPageFreeTexts(document.Pages[pageIndex]);
+    }
+
+    /// <summary>
+    /// Lista as anotações <c>/FreeText</c> de todas as páginas que as possuem numa única leitura do PDF.
+    /// </summary>
+    public static Dictionary<int, IReadOnlyList<FreeTextAnnotation>> GetAllFreeTextAnnotations(ReadOnlyMemory<byte> pdf)
+    {
+        using var document = PdfOperations.Open(pdf, PdfDocumentOpenMode.Import);
+        var result = new Dictionary<int, IReadOnlyList<FreeTextAnnotation>>();
+        for (var i = 0; i < document.PageCount; i++)
+        {
+            var list = ReadPageFreeTexts(document.Pages[i]);
+            if (list.Count > 0)
+                result[i] = list;
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -146,7 +249,7 @@ public static class PdfAnnotations
             var resources = new PdfDictionary(document);
             resources.Elements["/ExtGState"] = states;
 
-            var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents: null);
+            var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents: null, id: null);
             // Ordem convencional de cada quadrilátero (a do Acrobat): superior esquerdo, superior direito,
             // inferior esquerdo, inferior direito.
             var quads = new PdfArray(document);
@@ -154,8 +257,269 @@ public static class PdfAnnotations
                 foreach (var value in new[] { a.Left, a.Top, a.Right, a.Top, a.Left, a.Bottom, a.Right, a.Bottom })
                     quads.Elements.Add(new PdfReal(value));
             annotation.Elements["/QuadPoints"] = quads;
-            SetAppearance(document, annotation, bounds, resources, Encoding.ASCII.GetBytes(content.ToString()));
+            SetAppearance(document, annotation, bounds, matrix: null, resources, Encoding.ASCII.GetBytes(content.ToString()));
         });
+    }
+
+    private static void ValidateFreeTextArgs(string text, double width, double fontSize)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (string.IsNullOrWhiteSpace(text))
+            throw new ArgumentException("O texto está vazio.", nameof(text));
+        if (!(fontSize > 0) || double.IsInfinity(fontSize))
+            throw new ArgumentOutOfRangeException(nameof(fontSize), fontSize, "O tamanho da fonte deve ser positivo.");
+        if (!(width > 2 * Padding) || double.IsInfinity(width))
+            throw new ArgumentOutOfRangeException(nameof(width), width, "A caixa de texto é estreita demais.");
+    }
+
+    private static double ComputeBoxHeight(int lineCount, double fontSize)
+    {
+        var leading = fontSize * LineSpacing;
+        return 2 * Padding + (lineCount - 1) * leading + (StandardFont.Ascent - StandardFont.Descent) * fontSize;
+    }
+
+    private static byte[] BuildFreeTextAppearance(List<string> lines, double fontSize, PdfColor ink, double boxLeft, double boxTop)
+    {
+        var leading = fontSize * LineSpacing;
+        // Aparência: a primeira linha de base fica abaixo do topo pela altura das maiúsculas da Helvetica.
+        var content = new StringBuilder();
+        content.Append("/Tx BMC q BT ")
+            .Append('/').Append(FontResourceName).Append(' ').Append(Num(fontSize)).Append(" Tf ")
+            .Append(Rgb(ink)).Append(" rg ")
+            .Append(Num(leading)).Append(" TL ")
+            .Append(Num(boxLeft + Padding)).Append(' ')
+            .Append(Num(boxTop - Padding - StandardFont.Ascent * fontSize)).Append(" Td ");
+        var appearance = new List<byte>(Encoding.ASCII.GetBytes(content.ToString()));
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (i > 0) appearance.AddRange("T* "u8.ToArray());
+            appearance.Add((byte)'(');
+            appearance.AddRange(StandardFont.EncodeLiteral(lines[i]));
+            appearance.AddRange(") Tj "u8.ToArray());
+        }
+        appearance.AddRange("ET Q EMC"u8.ToArray());
+        return appearance.ToArray();
+    }
+
+    private static (PdfRect BBox, double[]? Matrix, byte[] Content) BuildVisualAppearance(
+        List<string> lines, double visualWidth, double visualHeight, double fontSize, PdfColor ink, PdfRect pdfRect, int rotate)
+    {
+        if (rotate == 0)
+            return (pdfRect, null, BuildFreeTextAppearance(lines, fontSize, ink, pdfRect.Left, pdfRect.Top));
+
+        // Em páginas rotacionadas, desenhamos em espaço local [0, 0, W, H] e giramos a matriz da forma
+        // no sentido oposto ao /Rotate da página, para o texto aparecer sempre em pé na tela.
+        var localBBox = new PdfRect(0, 0, visualWidth, visualHeight);
+        var content = BuildFreeTextAppearance(lines, fontSize, ink, 0, visualHeight);
+        double[] matrix = rotate switch
+        {
+            90 => new[] { 0.0, 1.0, -1.0, 0.0, 0.0, 0.0 },
+            180 => new[] { -1.0, 0.0, 0.0, -1.0, 0.0, 0.0 },
+            270 => new[] { 0.0, -1.0, 1.0, 0.0, 0.0, 0.0 },
+            _ => new[] { 1.0, 0.0, 0.0, 1.0, 0.0, 0.0 },
+        };
+        return (localBBox, matrix, content);
+    }
+
+    private static void ApplyFreeTextStyleAndAppearance(
+        PdfDocument document,
+        PdfDictionary annotation,
+        PdfRect rect,
+        PdfRect bbox,
+        double[]? matrix,
+        double fontSize,
+        PdfColor ink,
+        byte[] appearance)
+    {
+        var font = new PdfDictionary(document);
+        font.Elements.SetName("/Type", "/Font");
+        font.Elements.SetName("/Subtype", "/Type1");
+        font.Elements.SetName("/BaseFont", "/Helvetica");
+        font.Elements.SetName("/Encoding", "/WinAnsiEncoding");
+        document.Internals.AddObject(font);
+
+        var fonts = new PdfDictionary(document);
+        fonts.Elements.SetReference("/" + FontResourceName, font);
+        var resources = new PdfDictionary(document);
+        resources.Elements["/Font"] = fonts;
+
+        // Sem isto a borda padrão de uma FreeText é de 1 pt, e o Acrobat desenha um retângulo ao editar.
+        var border = new PdfDictionary(document);
+        border.Elements.SetInteger("/W", 0);
+        annotation.Elements["/BS"] = border;
+        annotation.Elements.SetString("/DA", $"/{FontResourceName} {Num(fontSize)} Tf {Rgb(ink)} rg");
+        annotation.Elements.SetInteger("/Q", 0); // alinhado à esquerda
+        SetAppearance(document, annotation, bbox, matrix, resources, appearance);
+    }
+
+    private static IReadOnlyList<FreeTextAnnotation> ReadPageFreeTexts(PdfPage page)
+    {
+        var annots = page.Elements.GetArray("/Annots");
+        if (annots is null || annots.Elements.Count == 0)
+            return Array.Empty<FreeTextAnnotation>();
+
+        var geom = PageGeometry.From(page);
+        var result = new List<FreeTextAnnotation>();
+        for (var i = 0; i < annots.Elements.Count; i++)
+        {
+            var dict = ResolveDictionary(annots.Elements[i]);
+            if (dict is null) continue;
+            if (!string.Equals(dict.Elements.GetName("/Subtype"), "/FreeText", StringComparison.Ordinal))
+                continue;
+
+            var rectArray = dict.Elements.GetArray("/Rect");
+            if (rectArray is null || rectArray.Elements.Count < 4)
+                continue;
+
+            var pdfRect = NormalizeRect(
+                rectArray.Elements.GetReal(0),
+                rectArray.Elements.GetReal(1),
+                rectArray.Elements.GetReal(2),
+                rectArray.Elements.GetReal(3));
+            var (left, top, width, height) = geom.PdfToVisualRect(pdfRect);
+            if (!(width > 0) || !(height > 0))
+                continue;
+
+            var nm = dict.Elements.GetString("/NM");
+            var id = string.IsNullOrWhiteSpace(nm) ? $"{FallbackIdPrefix}{i}" : nm;
+            var text = dict.Elements.GetString("/Contents") ?? "";
+            var (fontSize, color) = ParseAppearanceStyle(dict);
+            result.Add(new FreeTextAnnotation(id, left, top, width, height, text, fontSize, color));
+        }
+
+        return result;
+    }
+
+    private static (int Index, PdfDictionary Dictionary) FindAnnotationOrThrow(PdfPage page, string annotationId)
+    {
+        var annots = page.Elements.GetArray("/Annots");
+        if (annots is not null)
+        {
+            if (annotationId.StartsWith(FallbackIdPrefix, StringComparison.Ordinal)
+                && int.TryParse(annotationId[FallbackIdPrefix.Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx)
+                && idx >= 0 && idx < annots.Elements.Count)
+            {
+                var fallbackDict = ResolveDictionary(annots.Elements[idx]);
+                if (fallbackDict is not null)
+                    return (idx, fallbackDict);
+            }
+
+            for (var i = 0; i < annots.Elements.Count; i++)
+            {
+                var dict = ResolveDictionary(annots.Elements[i]);
+                if (dict is null) continue;
+                if (string.Equals(dict.Elements.GetString("/NM"), annotationId, StringComparison.Ordinal))
+                    return (i, dict);
+            }
+        }
+
+        throw new InvalidOperationException($"Anotação '{annotationId}' não encontrada na página.");
+    }
+
+    private static PdfDictionary? ResolveDictionary(PdfItem item) => item switch
+    {
+        PdfReference reference => reference.Value as PdfDictionary,
+        PdfDictionary dictionary => dictionary,
+        _ => null,
+    };
+
+    private static PdfRect NormalizeRect(double x1, double y1, double x2, double y2)
+        => new(Math.Min(x1, x2), Math.Min(y1, y2), Math.Max(x1, x2), Math.Max(y1, y2));
+
+    private static (double FontSize, PdfColor Color) ParseAppearanceStyle(PdfDictionary annotation)
+    {
+        var fontSize = 12.0;
+        PdfColor? color = null;
+
+        var da = annotation.Elements.GetString("/DA");
+        if (!string.IsNullOrWhiteSpace(da))
+        {
+            var tokens = da.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 0; i < tokens.Length; i++)
+            {
+                if (tokens[i] == "Tf" && i >= 1
+                    && double.TryParse(tokens[i - 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedSize)
+                    && parsedSize > 0)
+                {
+                    fontSize = parsedSize;
+                }
+                else if (tokens[i] == "rg" && i >= 3
+                    && TryParseChannel(tokens[i - 3], out var r)
+                    && TryParseChannel(tokens[i - 2], out var g)
+                    && TryParseChannel(tokens[i - 1], out var b))
+                {
+                    color = new PdfColor(r, g, b);
+                }
+                else if (tokens[i] == "g" && i >= 1 && TryParseChannel(tokens[i - 1], out var gray))
+                {
+                    color = new PdfColor(gray, gray, gray);
+                }
+            }
+        }
+
+        if (color is null)
+        {
+            var c = annotation.Elements.GetArray("/C");
+            if (c is not null && c.Elements.Count >= 3)
+            {
+                color = new PdfColor(
+                    ToByte(c.Elements.GetReal(0)),
+                    ToByte(c.Elements.GetReal(1)),
+                    ToByte(c.Elements.GetReal(2)));
+            }
+            else if (c is not null && c.Elements.Count == 1)
+            {
+                var v = ToByte(c.Elements.GetReal(0));
+                color = new PdfColor(v, v, v);
+            }
+        }
+
+        return (fontSize, color ?? PdfColor.Black);
+    }
+
+    private static bool TryParseChannel(string token, out byte value)
+    {
+        if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+        {
+            value = ToByte(d);
+            return true;
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private static byte ToByte(double unit) => (byte)Math.Clamp(Math.Round(unit * 255.0), 0, 255);
+
+    /// <summary>Conversão entre coordenadas visuais (superior esquerdo) e espaço da página PDF (inferior esquerdo + rotação).</summary>
+    private readonly record struct PageGeometry(double BoxLeft, double BoxBottom, double BoxRight, double BoxTop, int Rotate)
+    {
+        public static PageGeometry From(PdfPage page)
+        {
+            var box = page.CropBox.IsZero ? page.MediaBox : page.CropBox;
+            var left = Math.Min(box.X1, box.X2);
+            var right = Math.Max(box.X1, box.X2);
+            var bottom = Math.Min(box.Y1, box.Y2);
+            var top = Math.Max(box.Y1, box.Y2);
+            var rotate = ((page.Rotate % 360) + 360) % 360;
+            return new PageGeometry(left, bottom, right, top, rotate);
+        }
+
+        public PdfRect VisualToPdfRect(double left, double top, double width, double height) => Rotate switch
+        {
+            90 => new PdfRect(BoxLeft + top, BoxBottom + left, BoxLeft + top + height, BoxBottom + left + width),
+            180 => new PdfRect(BoxRight - left - width, BoxBottom + top, BoxRight - left, BoxBottom + top + height),
+            270 => new PdfRect(BoxRight - top - height, BoxTop - left - width, BoxRight - top, BoxTop - left),
+            _ => new PdfRect(BoxLeft + left, BoxTop - top - height, BoxLeft + left + width, BoxTop - top),
+        };
+
+        public (double Left, double Top, double Width, double Height) PdfToVisualRect(PdfRect r) => Rotate switch
+        {
+            90 => (r.Bottom - BoxBottom, r.Left - BoxLeft, r.Height, r.Width),
+            180 => (BoxRight - r.Right, r.Bottom - BoxBottom, r.Width, r.Height),
+            270 => (BoxTop - r.Top, BoxRight - r.Right, r.Height, r.Width),
+            _ => (r.Left - BoxLeft, BoxTop - r.Top, r.Width, r.Height),
+        };
     }
 
     /// <summary>Abre o PDF com o PDFsharp, aplica <paramref name="edit"/> na página e devolve os bytes gravados.</summary>
@@ -179,17 +543,16 @@ public static class PdfAnnotations
 
     /// <summary>Cria o dicionário comum às anotações e o acrescenta ao fim de <c>/Annots</c> da página.</summary>
     private static PdfDictionary NewAnnotation(
-        PdfDocument document, PdfPage page, string subtype, PdfRect rect, PdfColor color, string? contents)
+        PdfDocument document, PdfPage page, string subtype, PdfRect rect, PdfColor color, string? contents, string? id)
     {
         var annotation = new PdfDictionary(document);
         annotation.Elements.SetName("/Type", "/Annot");
         annotation.Elements.SetName("/Subtype", subtype);
-        annotation.Elements["/Rect"] = new PdfArray(document,
-            new PdfReal(rect.Left), new PdfReal(rect.Bottom), new PdfReal(rect.Right), new PdfReal(rect.Top));
+        annotation.Elements["/Rect"] = ToPdfArray(document, rect);
         annotation.Elements["/C"] = new PdfArray(document,
             new PdfReal(color.R / 255.0), new PdfReal(color.G / 255.0), new PdfReal(color.B / 255.0));
         annotation.Elements.SetInteger("/F", 4); // imprimir junto com a página
-        annotation.Elements["/NM"] = new PdfString(Guid.NewGuid().ToString("D"));
+        annotation.Elements["/NM"] = new PdfString(id ?? Guid.NewGuid().ToString("D"));
         annotation.Elements["/M"] = new PdfString(PdfDate(DateTimeOffset.Now));
         if (contents is not null)
             annotation.Elements["/Contents"] = new PdfString(contents, PdfStringEncoding.Unicode);
@@ -207,19 +570,26 @@ public static class PdfAnnotations
         return annotation;
     }
 
+    private static PdfArray ToPdfArray(PdfDocument document, PdfRect rect)
+        => new(document, new PdfReal(rect.Left), new PdfReal(rect.Bottom), new PdfReal(rect.Right), new PdfReal(rect.Top));
+
     /// <summary>
-    /// Grava a aparência normal (<c>/AP /N</c>) como um XObject de formulário. O <c>/BBox</c> é o próprio retângulo da
-    /// anotação, então o conteúdo usa as coordenadas da página. Leitores que não geram aparência sozinhos (como o
-    /// Poppler para <c>FreeText</c>) dependem disto.
+    /// Grava a aparência normal (<c>/AP /N</c>) como um XObject de formulário. Leitores que não geram aparência
+    /// sozinhos (como o Poppler para <c>FreeText</c>) dependem disto.
     /// </summary>
     private static void SetAppearance(
-        PdfDocument document, PdfDictionary annotation, PdfRect rect, PdfDictionary resources, byte[] content)
+        PdfDocument document, PdfDictionary annotation, PdfRect bbox, double[]? matrix, PdfDictionary resources, byte[] content)
     {
         var form = new PdfDictionary(document);
         form.Elements.SetName("/Type", "/XObject");
         form.Elements.SetName("/Subtype", "/Form");
-        form.Elements["/BBox"] = new PdfArray(document,
-            new PdfReal(rect.Left), new PdfReal(rect.Bottom), new PdfReal(rect.Right), new PdfReal(rect.Top));
+        form.Elements["/BBox"] = ToPdfArray(document, bbox);
+        if (matrix is not null)
+        {
+            var m = new PdfArray(document);
+            foreach (var v in matrix) m.Elements.Add(new PdfReal(v));
+            form.Elements["/Matrix"] = m;
+        }
         form.Elements["/Resources"] = resources;
         form.CreateStream(content);
         document.Internals.AddObject(form);

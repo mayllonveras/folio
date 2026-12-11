@@ -339,6 +339,58 @@ public sealed class EditableDocument : IDisposable
         }, markUnsaved: true, cancellationToken);
     }
 
+    // ---- Anotações ----
+
+    /// <summary>Lista as anotações de texto livre (<c>/FreeText</c>) da página em coordenadas visuais.</summary>
+    public IReadOnlyList<FreeTextAnnotation> GetFreeTextAnnotations(int pageIndex)
+        => PdfAnnotations.GetFreeTextAnnotations(CurrentBytes, pageIndex);
+
+    /// <summary>Lista as anotações de texto livre (<c>/FreeText</c>) de todas as páginas em coordenadas visuais.</summary>
+    public Dictionary<int, IReadOnlyList<FreeTextAnnotation>> GetAllFreeTextAnnotations()
+        => PdfAnnotations.GetAllFreeTextAnnotations(CurrentBytes);
+
+    /// <summary>Acrescenta uma caixa de texto em coordenadas visuais fora da thread chamadora e re-renderiza só a página editada.</summary>
+    public async Task<(DocumentChange Change, FreeTextAnnotation Annotation)> AddFreeTextAsync(
+        int pageIndex, double left, double top, double width, string text,
+        double fontSize = 12, PdfColor? color = null, CancellationToken cancellationToken = default)
+    {
+        FreeTextAnnotation? created = null;
+        var change = await ApplyAsync((bytes, oldPageCount) =>
+        {
+            var (updated, annotation) = PdfAnnotations.AddFreeTextVisual(bytes, pageIndex, left, top, width, text, fontSize, color);
+            created = annotation;
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+        return (change, created!);
+    }
+
+    /// <summary>Atualiza texto, posição, largura ou estilo de uma caixa de texto existente fora da thread chamadora.</summary>
+    public async Task<(DocumentChange Change, FreeTextAnnotation Annotation)> UpdateFreeTextAsync(
+        int pageIndex, string annotationId, double left, double top, double width, string text,
+        double fontSize = 12, PdfColor? color = null, CancellationToken cancellationToken = default)
+    {
+        FreeTextAnnotation? updatedAnnotation = null;
+        var change = await ApplyAsync((bytes, oldPageCount) =>
+        {
+            var (updated, annotation) = PdfAnnotations.UpdateFreeTextVisual(
+                bytes, pageIndex, annotationId, left, top, width, text, fontSize, color);
+            updatedAnnotation = annotation;
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+        return (change, updatedAnnotation!);
+    }
+
+    /// <summary>Remove a anotação indicada da página fora da thread chamadora.</summary>
+    public Task<DocumentChange> RemoveAnnotationAsync(
+        int pageIndex, string annotationId, CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfAnnotations.RemoveAnnotation(bytes, pageIndex, annotationId);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
     // ---- Ponto de extensão para operações futuras (girar, reordenar, anotar, desfazer/refazer) ----
 
     /// <summary>
