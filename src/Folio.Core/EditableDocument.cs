@@ -209,6 +209,20 @@ public sealed class EditableDocument : IDisposable
         return renderer.RenderArea(pageIndex, leftPoints, topPoints, widthPoints, heightPoints, scale);
     }
 
+    /// <summary>Seleciona o texto entre dois pontos visuais da página <paramref name="pageIndex"/>.</summary>
+    public PageTextSelection SelectText(
+        int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        PdfRenderer renderer;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            renderer = _renderer!;
+        }
+
+        return renderer.SelectText(pageIndex, startX, startY, endX, endY);
+    }
+
     /// <summary>Abre um <see cref="PdfRenderer"/> independente a partir do estado atual em memória.</summary>
     public PdfRenderer OpenRenderer()
     {
@@ -433,6 +447,45 @@ public sealed class EditableDocument : IDisposable
         => ApplyAsync((bytes, oldPageCount) =>
         {
             var updated = PdfAnnotations.RemoveAnnotation(bytes, pageIndex, annotationId);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+    /// <summary>Lista os destaques (<c>/Highlight</c>) da página em coordenadas visuais.</summary>
+    public IReadOnlyList<HighlightAnnotation> GetHighlightAnnotations(int pageIndex)
+        => PdfAnnotations.GetHighlightAnnotations(CurrentBytes, pageIndex);
+
+    /// <summary>Lista os destaques (<c>/Highlight</c>) de todas as páginas em coordenadas visuais.</summary>
+    public Dictionary<int, IReadOnlyList<HighlightAnnotation>> GetAllHighlightAnnotations()
+        => PdfAnnotations.GetAllHighlightAnnotations(CurrentBytes);
+
+    /// <summary>Acrescenta um destaque (<c>/Highlight</c>) em coordenadas visuais fora da thread chamadora.</summary>
+    public async Task<(DocumentChange Change, HighlightAnnotation Annotation)> AddHighlightAsync(
+        int pageIndex,
+        IReadOnlyList<VisualRect> visualAreas,
+        PdfColor? color = null,
+        string? text = null,
+        CancellationToken cancellationToken = default)
+    {
+        HighlightAnnotation? created = null;
+        var change = await ApplyAsync((bytes, oldPageCount) =>
+        {
+            var (updated, annotation) = PdfAnnotations.AddHighlightVisual(bytes, pageIndex, visualAreas, color, text);
+            created = annotation;
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+        return (change, created!);
+    }
+
+    /// <summary>Atualiza a cor de um destaque (<c>/Highlight</c>) existente fora da thread chamadora.</summary>
+    public Task<DocumentChange> UpdateHighlightColorAsync(
+        int pageIndex,
+        string annotationId,
+        PdfColor color,
+        CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfAnnotations.UpdateHighlightColor(bytes, pageIndex, annotationId, color);
             return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
         }, markUnsaved: true, cancellationToken);
 

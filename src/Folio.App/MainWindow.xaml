@@ -121,7 +121,7 @@
                     <ToggleButton Style="{StaticResource ToolbarToggle}"
                                   IsChecked="{Binding IsAnnotationMode, Mode=TwoWay}"
                                   IsEnabled="{Binding HasDocument}"
-                                  ToolTip="Escrever e editar anotações sobre o PDF (Ctrl+Shift+A)">
+                                  ToolTip="Destacar, escrever e editar anotações sobre o PDF (Ctrl+Shift+A)">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource GlyphText}" Text="&#xE70F;"/>
                             <TextBlock Margin="8,0,0,0" Text="Anotar"/>
@@ -164,6 +164,17 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
+
+                <ToggleButton DockPanel.Dock="Right"
+                              Style="{StaticResource ToolbarToggle}"
+                              IsChecked="{Binding IsAnnotationsSidebarOpen, Mode=TwoWay}"
+                              IsEnabled="{Binding HasDocument}"
+                              ToolTip="Mostrar ou ocultar a barra lateral de marcações">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8FD;"/>
+                        <TextBlock Margin="8,0,0,0" Text="Marcações"/>
+                    </StackPanel>
+                </ToggleButton>
             </DockPanel>
         </Border>
 
@@ -288,6 +299,14 @@
                             <TextBlock Margin="6,0,0,0" Text="Texto"/>
                         </StackPanel>
                     </RadioButton>
+                    <RadioButton Style="{StaticResource ToolbarRadio}" GroupName="AnnotationTools"
+                                 IsChecked="{Binding IsHighlightTool, Mode=TwoWay}"
+                                 ToolTip="Arraste sobre o texto para destacar com marca-texto">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7E6;"/>
+                            <TextBlock Margin="6,0,0,0" Text="Marca-texto"/>
+                        </StackPanel>
+                    </RadioButton>
 
                     <Border Width="1" Height="18" Margin="8,0" Background="{StaticResource DividerBrush}"/>
 
@@ -357,11 +376,12 @@
             </DockPanel>
         </Border>
 
-        <!-- Miniaturas + páginas -->
+        <!-- Miniaturas + páginas + barra de marcações -->
         <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
             <Border x:Name="ThumbnailSidebar" Grid.Column="0" Width="188" Background="{StaticResource SidebarBrush}"
@@ -450,7 +470,70 @@
                                     <Canvas Background="Transparent"
                                             Visibility="{Binding DataContext.IsAnnotationBarShown, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
                                             Cursor="{Binding DataContext.PageOverlayCursor, RelativeSource={RelativeSource AncestorType=Window}}"
-                                            MouseLeftButtonDown="PageOverlay_MouseLeftButtonDown">
+                                            MouseLeftButtonDown="PageOverlay_MouseLeftButtonDown"
+                                            MouseMove="PageOverlay_MouseMove"
+                                            MouseLeftButtonUp="PageOverlay_MouseLeftButtonUp">
+                                        <!-- Pré-visualização ao vivo do marca-texto durante o arraste -->
+                                        <ItemsControl ItemsSource="{Binding HighlightPreview}" Focusable="False" IsHitTestVisible="False">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <Canvas/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemContainerStyle>
+                                                <Style TargetType="ContentPresenter">
+                                                    <Setter Property="Canvas.Left" Value="{Binding DisplayLeft}"/>
+                                                    <Setter Property="Canvas.Top" Value="{Binding DisplayTop}"/>
+                                                </Style>
+                                            </ItemsControl.ItemContainerStyle>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Rectangle Width="{Binding DisplayWidth}"
+                                                               Height="{Binding DisplayHeight}"
+                                                               Fill="{Binding PreviewBrush}"
+                                                               RadiusX="2" RadiusY="2"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
+                                        <!-- Destaques existentes (selecionáveis para mudar cor ou excluir) -->
+                                        <ItemsControl ItemsSource="{Binding Highlights}" Focusable="False">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <Canvas/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemContainerStyle>
+                                                <Style TargetType="ContentPresenter">
+                                                    <Setter Property="Canvas.Left" Value="{Binding DisplayLeft}"/>
+                                                    <Setter Property="Canvas.Top" Value="{Binding DisplayTop}"/>
+                                                </Style>
+                                            </ItemsControl.ItemContainerStyle>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
+                                                            Cursor="Hand" CornerRadius="2" BorderThickness="1.5"
+                                                            MouseLeftButtonDown="HighlightBox_MouseLeftButtonDown">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="BorderBrush" Value="Transparent"/>
+                                                                <Setter Property="Background" Value="Transparent"/>
+                                                                <Style.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="#802F6FD0"/>
+                                                                    </Trigger>
+                                                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                                                        <Setter Property="Background" Value="#142F6FD0"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
                                         <ItemsControl ItemsSource="{Binding Annotations}" Focusable="False">
                                             <ItemsControl.ItemsPanel>
                                                 <ItemsPanelTemplate>
@@ -928,6 +1011,141 @@
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
+
+            <!-- Barra lateral direita: lista de marcações (destaques e textos) -->
+            <Border x:Name="AnnotationsSidebar" Grid.Column="2" Width="256"
+                    Background="{StaticResource SidebarBrush}"
+                    BorderBrush="{StaticResource DividerBrush}" BorderThickness="1,0,0,0"
+                    Visibility="{Binding IsAnnotationsSidebarShown, Converter={StaticResource BoolToVisibility}}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Padding="12,10"
+                            BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1">
+                        <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Right"
+                                    Style="{StaticResource ToolbarButton}"
+                                    Padding="5,4" Margin="0"
+                                    Command="{Binding ToggleAnnotationsSidebarCommand}"
+                                    ToolTip="Fechar barra lateral de marcações">
+                                <TextBlock Style="{StaticResource GlyphText}" FontSize="11" Text="&#xE711;"/>
+                            </Button>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="Marcações" FontWeight="SemiBold" FontSize="13"/>
+                                <TextBlock Text="{Binding AnnotationsSummary}" FontSize="11"
+                                           Foreground="{StaticResource SubtleTextBrush}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <TextBlock Grid.Row="1"
+                               Margin="18,24"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               Foreground="{StaticResource SubtleTextBrush}"
+                               FontSize="12"
+                               Text="Nenhuma marcação neste documento.&#x0a;Use Anotar para destacar ou escrever.">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasDocumentAnnotations}" Value="False">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <ListBox Grid.Row="1"
+                             ItemsSource="{Binding DocumentAnnotations}"
+                             Background="Transparent" BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             Visibility="{Binding HasDocumentAnnotations, Converter={StaticResource BoolToVisibility}}">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Margin" Value="8,4"/>
+                                <Setter Property="Padding" Value="10,8"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=OneWay}"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <EventSetter Event="PreviewMouseLeftButtonUp" Handler="AnnotationListItem_MouseLeftButtonUp"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="Card" Background="White"
+                                                    BorderBrush="{StaticResource DividerBrush}" BorderThickness="1"
+                                                    CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Card" Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                                    <Setter TargetName="Card" Property="Background" Value="{StaticResource SelectedBrush}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <DockPanel Grid.Row="0" LastChildFill="True">
+                                        <Button DockPanel.Dock="Right"
+                                                Command="{Binding DataContext.DeleteAnnotationItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"
+                                                Width="20" Height="20" Margin="4,0,0,0"
+                                                Focusable="False" Cursor="Hand"
+                                                ToolTip="Excluir marcação">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border x:Name="DelBg" Background="Transparent" CornerRadius="4">
+                                                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE74D;"
+                                                                   FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Foreground="{StaticResource SubtleTextBrush}"/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="DelBg" Property="Background" Value="{StaticResource PressedBrush}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                        </Button>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse Width="10" Height="10" Margin="0,0,7,0"
+                                                     Fill="{Binding ColorBrush}"
+                                                     Stroke="#33000000" StrokeThickness="0.5"/>
+                                            <TextBlock Text="{Binding HeaderLabel}"
+                                                       FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource SubtleTextBrush}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <TextBlock Grid.Row="1"
+                                               Margin="0,5,0,0"
+                                               Text="{Binding PreviewText}"
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               MaxHeight="52"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
 
             <!-- Botão flutuante das miniaturas: sempre fixo no canto superior esquerdo -->
             <ToggleButton Grid.Column="0" Grid.ColumnSpan="2"

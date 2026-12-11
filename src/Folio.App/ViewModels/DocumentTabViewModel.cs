@@ -80,6 +80,10 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
 
     public TextAnnotationViewModel? SelectedAnnotation { get; set; }
 
+    public HighlightAnnotationViewModel? SelectedHighlight { get; set; }
+
+    public ObservableCollection<AnnotationListItemViewModel> DocumentAnnotations { get; } = new();
+
     public ActiveTextEditorViewModel? ActiveEditor { get; set; }
 
     public PageAreaSelectionViewModel? AreaSelection { get; set; }
@@ -127,6 +131,14 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
             SelectedAnnotation.IsBeingEdited = false;
             SelectedAnnotation = null;
         }
+
+        if (SelectedHighlight is not null)
+        {
+            SelectedHighlight.IsSelected = false;
+            SelectedHighlight = null;
+        }
+
+        DocumentAnnotations.Clear();
 
         if (AreaSelection is not null)
         {

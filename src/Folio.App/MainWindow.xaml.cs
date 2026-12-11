@@ -28,6 +28,8 @@ public partial class MainWindow : Window
     private bool _isResizingAnnotation;
     private int _areaSelectionPageIndex = -1;
     private Point _areaDragStartPoints;
+    private int _highlightDragPageIndex = -1;
+    private Point _highlightDragStartPoints;
     private bool _isDraggingPendingImage;
     private Point _pendingImageDragStartPoint;
     private double _pendingImageStartLeft;
@@ -659,11 +661,106 @@ public partial class MainWindow : Window
                 e.Handled = true;
             }
         }
+        else if (_viewModel.SelectedTool == AnnotationTool.Highlight)
+        {
+            var pos = e.GetPosition(canvas);
+            var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+            if (scale > 0)
+            {
+                _viewModel.SelectAnnotation(null);
+                _viewModel.SelectHighlight(null);
+                _highlightDragPageIndex = page.Index;
+                _highlightDragStartPoints = new Point(pos.X / scale, pos.Y / scale);
+                canvas.CaptureMouse();
+                e.Handled = true;
+            }
+        }
         else
         {
             _viewModel.SelectAnnotation(null);
+            _viewModel.SelectHighlight(null);
             PageScroller.Focus();
         }
+    }
+
+    private void PageOverlay_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_highlightDragPageIndex < 0
+            || sender is not Canvas canvas
+            || canvas.DataContext is not PageViewModel page
+            || page.Index != _highlightDragPageIndex)
+            return;
+
+        var pos = e.GetPosition(canvas);
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (scale <= 0) return;
+
+        _viewModel.PreviewHighlightDrag(
+            page.Index,
+            _highlightDragStartPoints.X,
+            _highlightDragStartPoints.Y,
+            pos.X / scale,
+            pos.Y / scale);
+    }
+
+    private async void PageOverlay_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_highlightDragPageIndex < 0
+            || sender is not Canvas canvas
+            || canvas.DataContext is not PageViewModel page
+            || page.Index != _highlightDragPageIndex)
+            return;
+
+        var pageIndex = _highlightDragPageIndex;
+        var start = _highlightDragStartPoints;
+        _highlightDragPageIndex = -1;
+        canvas.ReleaseMouseCapture();
+
+        var pos = e.GetPosition(canvas);
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (scale <= 0)
+        {
+            _viewModel.ClearHighlightPreview(pageIndex);
+            return;
+        }
+
+        e.Handled = true;
+        await _viewModel.CommitHighlightDragAsync(pageIndex, start.X, start.Y, pos.X / scale, pos.Y / scale);
+        PageScroller.Focus();
+    }
+
+    private async void HighlightBox_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: HighlightAnnotationViewModel highlight })
+            return;
+
+        e.Handled = true;
+
+        if (_viewModel.HasActiveEditor)
+            await _viewModel.CommitActiveEditorAsync();
+
+        _viewModel.SelectHighlight(highlight);
+        PageScroller.Focus();
+    }
+
+    private void AnnotationListItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source && FindVisualParent<Button>(source) is not null)
+            return;
+
+        if (sender is FrameworkElement { DataContext: AnnotationListItemViewModel item })
+            _viewModel.NavigateToAnnotation(item);
+    }
+
+    private static T? FindVisualParent<T>(DependencyObject child) where T : DependencyObject
+    {
+        var current = child;
+        while (current is not null)
+        {
+            if (current is T target) return target;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return null;
     }
 
     private async void AnnotationBox_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

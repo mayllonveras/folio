@@ -202,4 +202,57 @@ public sealed class MainViewModelAnnotationTests : IDisposable
 
         Assert.Equal(leftAt100 * 2.0, ann.DisplayLeft, 2);
     }
+
+    [Fact]
+    public async Task HighlightTool_CreatesHighlightAndPopulatesRightSidebar()
+    {
+        var (vm, _, _) = Open("destaque.pdf");
+        vm.SetViewport(0, 800, 600);
+        vm.IsAnnotationMode = true;
+        vm.SelectedTool = AnnotationTool.Highlight;
+
+        // Ao escolher Marca-texto com cor padrão preta, troca automaticamente para amarelo.
+        Assert.Equal(PdfColor.HighlightYellow, vm.AnnotationColor);
+
+        var ok = await vm.CommitHighlightDragAsync(0, 30, 50, 180, 65);
+        Assert.True(ok);
+
+        var highlight = Assert.Single(vm.Pages[0].Highlights);
+        Assert.Equal(PdfColor.HighlightYellow, highlight.Color);
+        Assert.Same(highlight, vm.SelectedHighlight);
+
+        var listItem = Assert.Single(vm.DocumentAnnotations);
+        Assert.True(listItem.IsHighlight);
+        Assert.Equal(highlight.Id, listItem.Id);
+        Assert.Equal(1, listItem.PageNumber);
+        Assert.True(listItem.IsSelected);
+    }
+
+    [Fact]
+    public async Task RightSidebar_LoadsAnnotationsWithoutAnnotationMode_AndNavigatesOnClick()
+    {
+        var (vm, _, _) = Open("sidebar-marcacoes.pdf");
+        vm.SetViewport(0, 800, 600);
+        vm.IsAnnotationMode = true;
+        vm.SelectedTool = AnnotationTool.Highlight;
+        await vm.CommitHighlightDragAsync(0, 40, 120, 200, 136);
+        vm.IsAnnotationMode = false;
+
+        // Abre a barra lateral direita com o modo Anotar fechado.
+        vm.IsAnnotationsSidebarOpen = true;
+        Assert.True(vm.IsAnnotationsSidebarShown);
+        var item = Assert.Single(vm.DocumentAnnotations);
+
+        double? scrolledY = null;
+        vm.ScrollToOffsetRequested += (y, _) => scrolledY = y;
+        vm.NavigateToAnnotation(item);
+
+        Assert.NotNull(scrolledY);
+        Assert.NotNull(vm.SelectedHighlight);
+        Assert.Equal(item.Id, vm.SelectedHighlight!.Id);
+
+        Assert.True(await vm.DeleteAnnotationItemAsync(item));
+        Assert.Empty(vm.DocumentAnnotations);
+        Assert.Empty(vm.Pages[0].Highlights);
+    }
 }
