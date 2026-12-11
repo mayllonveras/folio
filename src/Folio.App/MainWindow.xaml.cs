@@ -833,14 +833,59 @@ public partial class MainWindow : Window
 
     // ---- Seleção de área na página ----
 
+    private void PageGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Grid grid || grid.DataContext is not PageViewModel page) return;
+        if (_viewModel.IsAreaSelectionMode
+            || Keyboard.Modifiers != ModifierKeys.Alt
+            || !_viewModel.HasDocument
+            || _viewModel.IsBusy
+            || _viewModel.HasPendingImage)
+            return;
+        if (IsInsideButton(e.OriginalSource as DependencyObject))
+            return;
+
+        BeginAreaSelectionDrag(grid, page, e);
+    }
+
+    private void PageGrid_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not Grid grid || grid.DataContext is not PageViewModel page) return;
+        MoveAreaSelectionDrag(grid, page, e);
+    }
+
+    private void PageGrid_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Grid grid) return;
+        EndAreaSelectionDrag(grid, e);
+    }
+
     private void AreaSelectionCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Canvas canvas || canvas.DataContext is not PageViewModel page) return;
+        if (!_viewModel.IsAreaSelectionMode && Keyboard.Modifiers != ModifierKeys.Alt) return;
 
+        BeginAreaSelectionDrag(canvas, page, e);
+    }
+
+    private void AreaSelectionCanvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not Canvas canvas || canvas.DataContext is not PageViewModel page) return;
+        MoveAreaSelectionDrag(canvas, page, e);
+    }
+
+    private void AreaSelectionCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Canvas canvas) return;
+        EndAreaSelectionDrag(canvas, e);
+    }
+
+    private void BeginAreaSelectionDrag(FrameworkElement surface, PageViewModel page, MouseButtonEventArgs e)
+    {
         var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
         if (!(scale > 0)) return;
 
-        var pos = e.GetPosition(canvas);
+        var pos = e.GetPosition(surface);
         var xPt = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
         var yPt = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
 
@@ -848,22 +893,20 @@ public partial class MainWindow : Window
         _areaDragStartPoints = new Point(xPt, yPt);
         _viewModel.UpdateAreaSelection(page.Index, xPt, yPt, 0, 0, isDragging: true);
 
-        canvas.CaptureMouse();
+        surface.CaptureMouse();
         PageScroller.Focus();
         e.Handled = true;
     }
 
-    private void AreaSelectionCanvas_MouseMove(object sender, MouseEventArgs e)
+    private void MoveAreaSelectionDrag(FrameworkElement surface, PageViewModel page, MouseEventArgs e)
     {
-        if (sender is not Canvas canvas || !canvas.IsMouseCaptured || canvas.DataContext is not PageViewModel page)
-            return;
-        if (page.Index != _areaSelectionPageIndex)
+        if (!surface.IsMouseCaptured || page.Index != _areaSelectionPageIndex)
             return;
 
         var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
         if (!(scale > 0)) return;
 
-        var pos = e.GetPosition(canvas);
+        var pos = e.GetPosition(surface);
         var currentX = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
         var currentY = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
 
@@ -875,15 +918,26 @@ public partial class MainWindow : Window
         _viewModel.UpdateAreaSelection(page.Index, left, top, width, height, isDragging: true);
     }
 
-    private void AreaSelectionCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    private void EndAreaSelectionDrag(FrameworkElement surface, MouseButtonEventArgs e)
     {
-        if (sender is not Canvas canvas || !canvas.IsMouseCaptured)
+        if (!surface.IsMouseCaptured)
             return;
 
-        canvas.ReleaseMouseCapture();
+        surface.ReleaseMouseCapture();
         _areaSelectionPageIndex = -1;
         _viewModel.FinishAreaSelection();
         e.Handled = true;
+    }
+
+    private static bool IsInsideButton(DependencyObject? current)
+    {
+        while (current is not null)
+        {
+            if (current is Button) return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
     }
 
     private void AreaResizeHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

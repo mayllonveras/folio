@@ -130,7 +130,7 @@
                     <ToggleButton Style="{StaticResource ToolbarToggle}"
                                   IsChecked="{Binding IsAreaSelectionMode, Mode=TwoWay}"
                                   IsEnabled="{Binding HasDocument}"
-                                  ToolTip="Selecionar uma área da página para copiar como imagem (Ctrl+Shift+C)">
+                                  ToolTip="Selecionar uma área da página para copiar como imagem (Ctrl+Shift+C)&#x0a;Dica: segure Alt e arraste sobre a página a qualquer momento.">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7A8;"/>
                             <TextBlock Margin="8,0,0,0" Text="Selecionar área"/>
@@ -439,7 +439,10 @@
                             <DataTemplate>
                                 <!-- Margem inferior = PageLayout.PageGap -->
                                 <Grid Width="{Binding DisplayWidth}" Height="{Binding DisplayHeight}"
-                                      Margin="0,0,0,16" Background="White">
+                                      Margin="0,0,0,16" Background="White"
+                                      PreviewMouseLeftButtonDown="PageGrid_PreviewMouseLeftButtonDown"
+                                      MouseMove="PageGrid_MouseMove"
+                                      MouseLeftButtonUp="PageGrid_MouseLeftButtonUp">
                                     <Image Source="{Binding Image}" Stretch="Fill"
                                            RenderOptions.BitmapScalingMode="Fant"/>
 
@@ -530,12 +533,21 @@
                                     </Canvas>
 
                                     <!-- Camada de seleção de área para copiar como imagem -->
-                                    <Canvas Background="Transparent"
-                                            Visibility="{Binding DataContext.IsAreaSelectionActive, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
-                                            Cursor="Cross"
+                                    <Canvas Visibility="{Binding DataContext.IsAreaSelectionActive, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
                                             MouseLeftButtonDown="AreaSelectionCanvas_MouseLeftButtonDown"
                                             MouseMove="AreaSelectionCanvas_MouseMove"
                                             MouseLeftButtonUp="AreaSelectionCanvas_MouseLeftButtonUp">
+                                        <Canvas.Style>
+                                            <Style TargetType="Canvas">
+                                                <Setter Property="Background" Value="{x:Null}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding DataContext.IsAreaSelectionMode, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                                        <Setter Property="Background" Value="Transparent"/>
+                                                        <Setter Property="Cursor" Value="Cross"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Canvas.Style>
                                         <Rectangle Canvas.Left="{Binding AreaSelection.DisplayLeft}"
                                                    Canvas.Top="{Binding AreaSelection.DisplayTop}"
                                                    Width="{Binding AreaSelection.DisplayWidth}"
