@@ -8,7 +8,10 @@
 
 ## Funcionalidades
 
-- visualizar PDF;
+Hoje o Folio abre e exibe PDFs, com zoom, miniaturas e navegação entre páginas.
+
+Planejado (acompanhe nas issues):
+
 - anotar: marcar/destacar e escrever sobre o PDF;
 - inserir páginas de um PDF dentro de outro;
 - inserir páginas em branco;
