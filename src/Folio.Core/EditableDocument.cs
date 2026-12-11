@@ -20,6 +20,7 @@ public sealed class EditableDocument : IDisposable
     private byte[] _bytes;
     private PdfRenderer? _renderer;
     private string? _filePath;
+    private long _revision;
     private bool _hasUnsavedChanges;
     private bool _disposed;
 
@@ -48,13 +49,19 @@ public sealed class EditableDocument : IDisposable
     /// </summary>
     public event EventHandler<DocumentChangedEventArgs>? Changed;
 
+    /// <summary>
+    /// Disparado após o documento ser gravado em disco (<see cref="Save"/>, <see cref="SaveAs"/> e versões
+    /// assíncronas) ou marcado como salvo (<see cref="MarkSaved"/>).
+    /// </summary>
+    public event EventHandler? Saved;
+
     /// <summary>Caminho de origem no disco, ou <c>null</c> se o documento foi aberto só a partir de bytes.</summary>
     public string? FilePath
     {
         get { lock (_stateLock) return _filePath; }
     }
 
-    /// <summary>Indica se houve edições desde a abertura ou desde a última chamada a <see cref="MarkSaved"/>.</summary>
+    /// <summary>Indica se houve edições desde a abertura ou desde a última gravação.</summary>
     public bool HasUnsavedChanges
     {
         get { lock (_stateLock) return _hasUnsavedChanges; }
@@ -137,6 +144,34 @@ public sealed class EditableDocument : IDisposable
         return PdfRenderer.OpenPinned(bytes);
     }
 
+    /// <summary>
+    /// Grava o estado atual de forma atômica no próprio <see cref="FilePath"/>.
+    /// Lança <see cref="InvalidOperationException"/> se o documento não tiver caminho, ou
+    /// <see cref="PdfSaveException"/> em caso de falha de disco (sem perder as edições em memória).
+    /// </summary>
+    public void Save() => SaveCore(targetPath: null);
+
+    /// <summary>Versão assíncrona de <see cref="Save"/>: grava em segundo plano e dispara <see cref="Saved"/> no contexto do chamador.</summary>
+    public Task SaveAsync(CancellationToken cancellationToken = default)
+        => SaveCoreAsync(targetPath: null, cancellationToken);
+
+    /// <summary>
+    /// Grava o estado atual de forma atômica em <paramref name="path"/> e passa a apontar <see cref="FilePath"/>
+    /// para esse caminho, sem alterar o arquivo anterior. Lança <see cref="PdfSaveException"/> em caso de falha.
+    /// </summary>
+    public void SaveAs(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        SaveCore(targetPath: path);
+    }
+
+    /// <summary>Versão assíncrona de <see cref="SaveAs"/>: grava em segundo plano e dispara <see cref="Saved"/> no contexto do chamador.</summary>
+    public Task SaveAsAsync(string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return SaveCoreAsync(targetPath: path, cancellationToken);
+    }
+
     /// <summary>Marca o estado atual como salvo e opcionalmente atualiza <see cref="FilePath"/> (por exemplo, após Salvar como).</summary>
     public void MarkSaved(string? newFilePath = null)
     {
@@ -147,6 +182,55 @@ public sealed class EditableDocument : IDisposable
             if (newFilePath is not null)
                 _filePath = newFilePath;
         }
+
+        Saved?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void SaveCore(string? targetPath)
+    {
+        var (bytes, revision, destination) = CaptureSaveSnapshot(targetPath);
+        AtomicFileWriter.Write(destination, bytes);
+        CommitSaved(revision, targetPath);
+    }
+
+    private async Task SaveCoreAsync(string? targetPath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var (bytes, revision, destination) = CaptureSaveSnapshot(targetPath);
+        await Task.Run(() => AtomicFileWriter.Write(destination, bytes), cancellationToken);
+        CommitSaved(revision, targetPath);
+    }
+
+    private (byte[] Bytes, long Revision, string Destination) CaptureSaveSnapshot(string? targetPath)
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var destination = targetPath ?? _filePath;
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                throw new InvalidOperationException(
+                    "O documento ainda não tem um caminho de arquivo. Use SaveAs para escolher onde salvar.");
+            }
+
+            return (_bytes, _revision, destination);
+        }
+    }
+
+    private void CommitSaved(long savedRevision, string? newFilePath)
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (newFilePath is not null)
+                _filePath = newFilePath;
+
+            // Só limpa o indicador se nenhuma edição nova tiver entrado enquanto gravávamos no disco.
+            if (_revision == savedRevision)
+                _hasUnsavedChanges = false;
+        }
+
+        Saved?.Invoke(this, EventArgs.Empty);
     }
 
     // ---- Operações de página integradas ----
@@ -254,6 +338,58 @@ public sealed class EditableDocument : IDisposable
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
         }, markUnsaved: true, cancellationToken);
     }
+
+    // ---- Anotações ----
+
+    /// <summary>Lista as anotações de texto livre (<c>/FreeText</c>) da página em coordenadas visuais.</summary>
+    public IReadOnlyList<FreeTextAnnotation> GetFreeTextAnnotations(int pageIndex)
+        => PdfAnnotations.GetFreeTextAnnotations(CurrentBytes, pageIndex);
+
+    /// <summary>Lista as anotações de texto livre (<c>/FreeText</c>) de todas as páginas em coordenadas visuais.</summary>
+    public Dictionary<int, IReadOnlyList<FreeTextAnnotation>> GetAllFreeTextAnnotations()
+        => PdfAnnotations.GetAllFreeTextAnnotations(CurrentBytes);
+
+    /// <summary>Acrescenta uma caixa de texto em coordenadas visuais fora da thread chamadora e re-renderiza só a página editada.</summary>
+    public async Task<(DocumentChange Change, FreeTextAnnotation Annotation)> AddFreeTextAsync(
+        int pageIndex, double left, double top, double width, string text,
+        double fontSize = 12, PdfColor? color = null, CancellationToken cancellationToken = default)
+    {
+        FreeTextAnnotation? created = null;
+        var change = await ApplyAsync((bytes, oldPageCount) =>
+        {
+            var (updated, annotation) = PdfAnnotations.AddFreeTextVisual(bytes, pageIndex, left, top, width, text, fontSize, color);
+            created = annotation;
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+        return (change, created!);
+    }
+
+    /// <summary>Atualiza texto, posição, largura ou estilo de uma caixa de texto existente fora da thread chamadora.</summary>
+    public async Task<(DocumentChange Change, FreeTextAnnotation Annotation)> UpdateFreeTextAsync(
+        int pageIndex, string annotationId, double left, double top, double width, string text,
+        double fontSize = 12, PdfColor? color = null, CancellationToken cancellationToken = default)
+    {
+        FreeTextAnnotation? updatedAnnotation = null;
+        var change = await ApplyAsync((bytes, oldPageCount) =>
+        {
+            var (updated, annotation) = PdfAnnotations.UpdateFreeTextVisual(
+                bytes, pageIndex, annotationId, left, top, width, text, fontSize, color);
+            updatedAnnotation = annotation;
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+        return (change, updatedAnnotation!);
+    }
+
+    /// <summary>Remove a anotação indicada da página fora da thread chamadora.</summary>
+    public Task<DocumentChange> RemoveAnnotationAsync(
+        int pageIndex, string annotationId, CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfAnnotations.RemoveAnnotation(bytes, pageIndex, annotationId);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
 
     // ---- Ponto de extensão para operações futuras (girar, reordenar, anotar, desfazer/refazer) ----
 
@@ -410,6 +546,7 @@ public sealed class EditableDocument : IDisposable
             var oldRenderer = _renderer!;
             _bytes = pinnedBytes;
             _renderer = newRenderer;
+            _revision++;
             if (markUnsaved)
                 _hasUnsavedChanges = true;
             return oldRenderer;

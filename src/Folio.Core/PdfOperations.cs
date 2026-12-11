@@ -125,7 +125,7 @@ public static class PdfOperations
     public static int GetPageCount(string path)
         => GetPageCount(File.ReadAllBytes(path));
 
-    private static PdfDocument Open(ReadOnlyMemory<byte> bytes, PdfDocumentOpenMode mode)
+    internal static PdfDocument Open(ReadOnlyMemory<byte> bytes, PdfDocumentOpenMode mode)
     {
         if (bytes.IsEmpty)
             throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
@@ -144,7 +144,7 @@ public static class PdfOperations
         }
     }
 
-    private static byte[] SaveToBytes(PdfDocument document)
+    internal static byte[] SaveToBytes(PdfDocument document)
     {
         try
         {
@@ -163,10 +163,10 @@ public static class PdfOperations
     /// PDFs reais apareceram <see cref="NotImplementedException"/> e erros de leitura de conteúdo). Nossas próprias
     /// validações lançam <see cref="ArgumentException"/> e <see cref="InvalidOperationException"/> antes de chegar aqui.
     /// </summary>
-    private static bool IsPdfSharpFailure(Exception ex)
+    internal static bool IsPdfSharpFailure(Exception ex)
         => ex is not (OutOfMemoryException or OperationCanceledException or PdfOpenException or PdfEditException);
 
-    private static PdfEditException Wrap(Exception ex)
+    internal static PdfEditException Wrap(Exception ex)
         => new("Não foi possível editar este PDF: ele usa um recurso que o Folio ainda não consegue processar. " +
                "O arquivo aberto não foi alterado.", ex);
 

@@ -8,6 +8,14 @@ using Folio.Core;
 
 namespace Folio.App.ViewModels;
 
+/// <summary>Escolha do usuário ao fechar ou trocar um documento com alterações pendentes.</summary>
+public enum UnsavedChangesChoice
+{
+    Save,
+    Discard,
+    Cancel,
+}
+
 /// <summary>
 /// Estado da janela principal: documento aberto, lista de páginas, zoom e página atual.
 /// Não conhece controles WPF: a janela informa o tamanho da área visível e a rolagem
@@ -31,13 +39,39 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     private bool _skipNextCurrentPageUpdate;
     private bool _pendingInitialFit;
     private bool _showSidebar = true;
-    private bool _isOpening;
+    private bool _isBusy;
+    private bool _isAnnotationMode;
+    private AnnotationTool _selectedTool = AnnotationTool.Text;
+    private PdfColor _annotationColor = PdfColor.Black;
+    private double _annotationFontSize = 14;
+    private bool _syncingStyleFromSelection;
+    private TextAnnotationViewModel? _selectedAnnotation;
+    private ActiveTextEditorViewModel? _activeEditor;
     private int _activeFirst = -1;
     private int _activeLast = -2;
 
     public MainViewModel()
     {
-        OpenCommand = new RelayCommand(() => _ = OpenFromPickerAsync(), () => !_isOpening);
+        AvailableColors = new[]
+        {
+            new AnnotationColorOption("Preto", PdfColor.Black) { IsSelected = true },
+            new AnnotationColorOption("Azul", new PdfColor(29, 78, 216)),
+            new AnnotationColorOption("Vermelho", new PdfColor(220, 38, 38)),
+            new AnnotationColorOption("Verde", new PdfColor(21, 128, 61)),
+        };
+
+        OpenCommand = new RelayCommand(() => _ = OpenFromPickerAsync(), () => !_isBusy);
+        SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => HasDocument && !_isBusy);
+        SaveAsCommand = new RelayCommand(() => _ = SaveAsAsync(), () => HasDocument && !_isBusy);
+        ToggleAnnotationModeCommand = new RelayCommand(() => IsAnnotationMode = !IsAnnotationMode, () => HasDocument);
+        SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
+        TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
+        EditSelectedAnnotationCommand = new RelayCommand(
+            () => { if (_selectedAnnotation is not null) BeginEditAnnotation(_selectedAnnotation); },
+            () => HasSelectedAnnotation && !_isBusy);
+        DeleteSelectedAnnotationCommand = new RelayCommand(
+            () => _ = DeleteSelectedAnnotationAsync(),
+            () => HasSelectedAnnotation && !_isBusy);
         ZoomInCommand = new RelayCommand(ZoomIn, () => HasDocument);
         ZoomOutCommand = new RelayCommand(ZoomOut, () => HasDocument);
         ActualSizeCommand = new RelayCommand(() => SetZoom(1.0), () => HasDocument);
@@ -47,6 +81,13 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     // ---- Comandos e ganchos da janela ----
 
     public ICommand OpenCommand { get; }
+    public ICommand SaveCommand { get; }
+    public ICommand SaveAsCommand { get; }
+    public ICommand ToggleAnnotationModeCommand { get; }
+    public ICommand SelectToolCommand { get; }
+    public ICommand TextToolCommand { get; }
+    public ICommand EditSelectedAnnotationCommand { get; }
+    public ICommand DeleteSelectedAnnotationCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
     public ICommand ActualSizeCommand { get; }
@@ -54,6 +95,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     /// <summary>Mostra o diálogo de abrir arquivo e devolve o caminho escolhido (ou null se cancelou).</summary>
     public Func<string?>? FilePicker { get; set; }
+
+    /// <summary>Mostra o diálogo "Salvar como…" sugerindo o caminho atual e devolve o caminho escolhido (ou null se cancelou).</summary>
+    public Func<string?, string?>? SaveFilePicker { get; set; }
+
+    /// <summary>Pergunta ao usuário o que fazer com alterações pendentes (recebe o nome exibido do documento).</summary>
+    public Func<string, UnsavedChangesChoice>? UnsavedChangesPrompt { get; set; }
 
     /// <summary>Pede à janela para mostrar uma mensagem de erro.</summary>
     public event Action<string>? ErrorOccurred;
@@ -87,11 +134,131 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     public bool HasDocument => _document is not null;
 
-    public bool HasUnsavedChanges => _document?.HasUnsavedChanges ?? false;
+    public bool HasUnsavedChanges => (_document?.HasUnsavedChanges ?? false) || (_activeEditor?.HasPendingChanges ?? false);
 
-    public string Title => _document is null
-        ? "Folio"
-        : $"{(_filePath is null ? "Sem título" : Path.GetFileName(_filePath))} — Folio";
+    public bool IsBusy => _isBusy;
+
+    public string Title
+    {
+        get
+        {
+            if (_document is null) return "Folio";
+            return HasUnsavedChanges ? $"• {DocumentDisplayName} — Folio" : $"{DocumentDisplayName} — Folio";
+        }
+    }
+
+    // ---- Estado da barra de anotação ----
+
+    public IReadOnlyList<AnnotationColorOption> AvailableColors { get; }
+
+    public IReadOnlyList<double> AvailableFontSizes { get; } = new double[] { 10, 12, 14, 16, 18, 24, 32 };
+
+    public bool IsAnnotationMode
+    {
+        get => _isAnnotationMode;
+        set
+        {
+            if (!Set(ref _isAnnotationMode, value)) return;
+            Raise(nameof(IsAnnotationBarShown));
+            Raise(nameof(PageOverlayCursor));
+            Raise(nameof(AnnotationHint));
+            if (value)
+            {
+                SelectedTool = AnnotationTool.Text;
+                ReloadAllAnnotations();
+            }
+            else
+            {
+                _ = CommitActiveEditorAsync();
+                SelectAnnotation(null);
+            }
+
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public bool IsAnnotationBarShown => _isAnnotationMode && HasDocument;
+
+    public AnnotationTool SelectedTool
+    {
+        get => _selectedTool;
+        set
+        {
+            if (!Set(ref _selectedTool, value)) return;
+            Raise(nameof(IsSelectTool));
+            Raise(nameof(IsTextTool));
+            Raise(nameof(PageOverlayCursor));
+            Raise(nameof(AnnotationHint));
+        }
+    }
+
+    public bool IsSelectTool
+    {
+        get => _selectedTool == AnnotationTool.Select;
+        set { if (value) SelectedTool = AnnotationTool.Select; }
+    }
+
+    public bool IsTextTool
+    {
+        get => _selectedTool == AnnotationTool.Text;
+        set { if (value) SelectedTool = AnnotationTool.Text; }
+    }
+
+    public Cursor PageOverlayCursor => _isAnnotationMode && _selectedTool == AnnotationTool.Text
+        ? Cursors.IBeam
+        : Cursors.Arrow;
+
+    public PdfColor AnnotationColor
+    {
+        get => _annotationColor;
+        private set
+        {
+            if (!Set(ref _annotationColor, value)) return;
+            foreach (var option in AvailableColors)
+                option.IsSelected = option.Color == value;
+        }
+    }
+
+    public double AnnotationFontSize
+    {
+        get => _annotationFontSize;
+        set
+        {
+            if (!(value > 0) || Math.Abs(value - _annotationFontSize) < 0.001) return;
+            _annotationFontSize = value;
+            Raise();
+
+            if (_syncingStyleFromSelection) return;
+            if (_activeEditor is not null)
+                _activeEditor.FontSize = value;
+            else if (_selectedAnnotation is not null)
+                _ = ApplyStyleToSelectedAnnotationAsync();
+        }
+    }
+
+    public TextAnnotationViewModel? SelectedAnnotation => _selectedAnnotation;
+
+    public bool HasSelectedAnnotation => _selectedAnnotation is not null;
+
+    public ActiveTextEditorViewModel? ActiveEditor => _activeEditor;
+
+    public bool HasActiveEditor => _activeEditor is not null;
+
+    public string AnnotationHint
+    {
+        get
+        {
+            if (_activeEditor is not null)
+                return "Ctrl+Enter confirma · Esc cancela · Clique fora para aplicar";
+            if (_selectedAnnotation is not null)
+                return "Arraste para mover · Borda direita redimensiona · Duplo clique edita · Delete remove";
+            return _selectedTool == AnnotationTool.Text
+                ? "Clique na página para escrever · Clique num texto para selecionar"
+                : "Clique num texto para selecionar ou mover";
+        }
+    }
+
+    private string DocumentDisplayName => _filePath is null ? "Sem título" : Path.GetFileName(_filePath);
 
     public double Zoom => _zoom;
 
@@ -175,24 +342,31 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             ? images.RenderAsync(pageIndex, scale, cancellationToken)
             : Task.FromException<BitmapSource>(new ObjectDisposedException(nameof(PageImageRenderer)));
 
-    // ---- Abrir ----
+    // ---- Abrir e salvar ----
 
     private async Task OpenFromPickerAsync()
     {
+        if (_isBusy) return;
         var path = FilePicker?.Invoke();
         if (path is not null)
             await OpenAsync(path);
     }
 
-    /// <summary>Abre o PDF. Em caso de erro, mantém o documento atual e avisa via <see cref="ErrorOccurred"/>.</summary>
+    /// <summary>
+    /// Abre o PDF. Se o documento atual tiver alterações não salvas, pergunta antes o que fazer.
+    /// Em caso de erro ou cancelamento, mantém o documento atual intacto e avisa via <see cref="ErrorOccurred"/>.
+    /// </summary>
     public async Task OpenAsync(string path)
     {
-        if (_isOpening) return;
-        _isOpening = true;
+        if (_isBusy) return;
+        _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
 
         try
         {
+            if (!await EnsureUnsavedChangesHandledCoreAsync())
+                return;
+
             EditableDocument document;
             try
             {
@@ -210,9 +384,499 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
         finally
         {
-            _isOpening = false;
+            _isBusy = false;
             CommandManager.InvalidateRequerySuggested();
         }
+    }
+
+    /// <summary>
+    /// Grava o documento atual no próprio caminho (ou abre "Salvar como…" se ainda não tiver caminho).
+    /// Devolve <c>true</c> se salvou; <c>false</c> se cancelou ou falhou (avisando via <see cref="ErrorOccurred"/>).
+    /// </summary>
+    public async Task<bool> SaveAsync()
+    {
+        if (_isBusy || _document is null) return false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await SaveCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Abre "Salvar como…", grava no novo caminho sem alterar o original e passa a apontar para ele.
+    /// Devolve <c>true</c> se salvou; <c>false</c> se cancelou ou falhou.
+    /// </summary>
+    public async Task<bool> SaveAsAsync()
+    {
+        if (_isBusy || _document is null) return false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await SaveAsCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Chamado antes de fechar a janela: se houver alterações pendentes, pergunta Salvar / Não salvar / Cancelar.
+    /// Devolve <c>true</c> quando é seguro fechar a janela.
+    /// </summary>
+    public async Task<bool> ConfirmCloseAsync()
+    {
+        if (_isBusy) return false;
+        if (!HasUnsavedChanges) return true;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await EnsureUnsavedChangesHandledCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_document is null) return false;
+        if (!await CommitActiveEditorCoreAsync())
+            return false;
+
+        if (string.IsNullOrWhiteSpace(_document.FilePath))
+            return await SaveAsCoreAsync();
+
+        return await TryWriteAsync(_document.FilePath, () => _document.SaveAsync());
+    }
+
+    private async Task<bool> SaveAsCoreAsync()
+    {
+        if (_document is null) return false;
+        if (!await CommitActiveEditorCoreAsync())
+            return false;
+
+        var path = SaveFilePicker?.Invoke(_document.FilePath);
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        return await TryWriteAsync(path, () => _document.SaveAsAsync(path));
+    }
+
+    private async Task<bool> TryWriteAsync(string targetPath, Func<Task> write)
+    {
+        try
+        {
+            await write();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // PdfSaveException já traz uma mensagem em português; qualquer outra coisa é inesperada.
+            var reason = ex is PdfSaveException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível salvar \"{Path.GetFileName(targetPath)}\".\n\n{reason}");
+            return false;
+        }
+    }
+
+    private async Task<bool> EnsureUnsavedChangesHandledCoreAsync()
+    {
+        if (!HasUnsavedChanges) return true;
+
+        var choice = UnsavedChangesPrompt?.Invoke(DocumentDisplayName) ?? UnsavedChangesChoice.Cancel;
+        switch (choice)
+        {
+            case UnsavedChangesChoice.Save:
+                return await SaveCoreAsync();
+            case UnsavedChangesChoice.Discard:
+                CancelActiveEditor();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // ---- Anotações de texto ----
+
+    /// <summary>Abre um editor de texto inline na posição visual (em pontos da página) onde o usuário clicou.</summary>
+    public void BeginNewTextAt(int pageIndex, double visualX, double visualY)
+    {
+        if (_document is null || pageIndex < 0 || pageIndex >= _pages.Count) return;
+
+        SelectAnnotation(null);
+        CloseActiveEditorUi();
+
+        var page = _pages[pageIndex];
+        const double margin = 4;
+        var minWidth = Math.Min(60.0, Math.Max(20.0, page.WidthPoints - 2 * margin));
+        var left = Math.Clamp(visualX, margin, Math.Max(margin, page.WidthPoints - minWidth - margin));
+        var width = Math.Min(220.0, Math.Max(minWidth, page.WidthPoints - left - margin));
+        var top = Math.Clamp(visualY, margin, Math.Max(margin, page.HeightPoints - Math.Max(24.0, _annotationFontSize * 1.5)));
+
+        var editor = new ActiveTextEditorViewModel(
+            pageIndex,
+            existingAnnotationId: null,
+            left,
+            top,
+            width,
+            initialText: "",
+            _annotationFontSize,
+            _annotationColor,
+            _zoom);
+        AttachActiveEditor(page, editor);
+    }
+
+    /// <summary>Abre o editor inline sobre uma anotação de texto existente para editar o conteúdo.</summary>
+    public void BeginEditAnnotation(TextAnnotationViewModel annotation)
+    {
+        ArgumentNullException.ThrowIfNull(annotation);
+        if (_document is null || annotation.PageIndex < 0 || annotation.PageIndex >= _pages.Count) return;
+
+        CloseActiveEditorUi();
+        SelectAnnotation(annotation);
+        annotation.IsBeingEdited = true;
+
+        var page = _pages[annotation.PageIndex];
+        var editor = new ActiveTextEditorViewModel(
+            annotation.PageIndex,
+            annotation.Id,
+            annotation.Left,
+            annotation.Top,
+            annotation.Width,
+            annotation.Text,
+            annotation.FontSize,
+            annotation.Color,
+            _zoom);
+        AttachActiveEditor(page, editor);
+    }
+
+    /// <summary>Grava no PDF o texto que está no editor inline ativo (ou remove a anotação se o texto ficou vazio).</summary>
+    public async Task<bool> CommitActiveEditorAsync()
+    {
+        if (_activeEditor is null || _document is null) return true;
+        if (_isBusy) return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await CommitActiveEditorCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Fecha o editor inline ativo sem aplicar alterações ao PDF.</summary>
+    public void CancelActiveEditor()
+    {
+        if (_activeEditor is null) return;
+        CloseActiveEditorUi();
+        Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(Title));
+        Raise(nameof(AnnotationHint));
+    }
+
+    /// <summary>Seleciona uma anotação de texto (ou limpa a seleção quando <c>null</c>) e sincroniza cor/tamanho na barra.</summary>
+    public void SelectAnnotation(TextAnnotationViewModel? annotation)
+    {
+        if (ReferenceEquals(_selectedAnnotation, annotation)) return;
+
+        if (_selectedAnnotation is not null)
+        {
+            _selectedAnnotation.IsSelected = false;
+            _selectedAnnotation.IsBeingEdited = false;
+        }
+
+        _selectedAnnotation = annotation;
+        if (_selectedAnnotation is not null)
+        {
+            _selectedAnnotation.IsSelected = true;
+            SyncStyleFrom(_selectedAnnotation.Color, _selectedAnnotation.FontSize);
+        }
+
+        Raise(nameof(SelectedAnnotation));
+        Raise(nameof(HasSelectedAnnotation));
+        Raise(nameof(AnnotationHint));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Altera a cor ativa; se houver editor aberto ou anotação selecionada, aplica imediatamente.</summary>
+    public async Task SetAnnotationColorAsync(PdfColor color)
+    {
+        AnnotationColor = color;
+        if (_activeEditor is not null)
+        {
+            _activeEditor.Color = color;
+            return;
+        }
+
+        if (_selectedAnnotation is not null)
+            await ApplyStyleToSelectedAnnotationAsync();
+    }
+
+    /// <summary>Grava no PDF a nova posição ou largura após arrastar ou redimensionar uma caixa de texto.</summary>
+    public async Task<bool> MoveOrResizeAnnotationAsync(
+        TextAnnotationViewModel annotation, double newLeft, double newTop, double newWidth)
+    {
+        ArgumentNullException.ThrowIfNull(annotation);
+        if (_document is null || _isBusy || annotation.PageIndex < 0 || annotation.PageIndex >= _pages.Count)
+            return false;
+
+        var page = _pages[annotation.PageIndex];
+        const double margin = 4;
+        var minWidth = Math.Min(40.0, Math.Max(20.0, page.WidthPoints - 2 * margin));
+        var width = Math.Clamp(newWidth, minWidth, Math.Max(minWidth, page.WidthPoints - 2 * margin));
+        var left = Math.Clamp(newLeft, margin, Math.Max(margin, page.WidthPoints - width - margin));
+        var top = Math.Clamp(newTop, margin, Math.Max(margin, page.HeightPoints - Math.Max(16.0, annotation.Height)));
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var (_, updated) = await _document.UpdateFreeTextAsync(
+                annotation.PageIndex, annotation.Id, left, top, width, annotation.Text, annotation.FontSize, annotation.Color);
+            RefreshPageAnnotations(annotation.PageIndex, selectId: updated.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            RefreshPageAnnotations(annotation.PageIndex, selectId: annotation.Id);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Remove do PDF a anotação de texto atualmente selecionada.</summary>
+    public async Task<bool> DeleteSelectedAnnotationAsync()
+    {
+        if (_document is null || _selectedAnnotation is null || _isBusy) return false;
+
+        var target = _selectedAnnotation;
+        var pageIndex = target.PageIndex;
+        CloseActiveEditorUi();
+        SelectAnnotation(null);
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await _document.RemoveAnnotationAsync(pageIndex, target.Id);
+            RefreshPageAnnotations(pageIndex, selectId: null);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            RefreshPageAnnotations(pageIndex, selectId: target.Id);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private async Task<bool> CommitActiveEditorCoreAsync()
+    {
+        if (_activeEditor is null || _document is null) return true;
+
+        var editor = _activeEditor;
+        var existingTarget = _selectedAnnotation;
+        CloseActiveEditorUi();
+
+        if (string.IsNullOrWhiteSpace(editor.Text))
+        {
+            if (editor.ExistingAnnotationId is null)
+            {
+                Raise(nameof(HasUnsavedChanges));
+                Raise(nameof(Title));
+                return true;
+            }
+
+            try
+            {
+                SelectAnnotation(null);
+                await _document.RemoveAnnotationAsync(editor.PageIndex, editor.ExistingAnnotationId);
+                RefreshPageAnnotations(editor.PageIndex, selectId: null);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ReportAnnotationError(ex);
+                RefreshPageAnnotations(editor.PageIndex, selectId: editor.ExistingAnnotationId);
+                return false;
+            }
+        }
+
+        try
+        {
+            if (editor.ExistingAnnotationId is null)
+            {
+                await _document.AddFreeTextAsync(
+                    editor.PageIndex, editor.Left, editor.Top, editor.Width, editor.Text, editor.FontSize, editor.Color);
+                RefreshPageAnnotations(editor.PageIndex, selectId: null);
+            }
+            else
+            {
+                var unchanged = existingTarget is not null
+                    && string.Equals(editor.Text, existingTarget.Text, StringComparison.Ordinal)
+                    && Math.Abs(editor.FontSize - existingTarget.FontSize) < 0.001
+                    && editor.Color == existingTarget.Color;
+                if (unchanged)
+                {
+                    Raise(nameof(HasUnsavedChanges));
+                    Raise(nameof(Title));
+                    return true;
+                }
+
+                var (_, updated) = await _document.UpdateFreeTextAsync(
+                    editor.PageIndex, editor.ExistingAnnotationId,
+                    editor.Left, editor.Top, editor.Width, editor.Text, editor.FontSize, editor.Color);
+                RefreshPageAnnotations(editor.PageIndex, selectId: updated.Id);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            Raise(nameof(HasUnsavedChanges));
+            Raise(nameof(Title));
+            return false;
+        }
+    }
+
+    private async Task ApplyStyleToSelectedAnnotationAsync()
+    {
+        if (_document is null || _selectedAnnotation is null || _isBusy) return;
+
+        var target = _selectedAnnotation;
+        if (target.Color == _annotationColor && Math.Abs(target.FontSize - _annotationFontSize) < 0.001)
+            return;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var (_, updated) = await _document.UpdateFreeTextAsync(
+                target.PageIndex, target.Id, target.Left, target.Top, target.Width,
+                target.Text, _annotationFontSize, _annotationColor);
+            RefreshPageAnnotations(target.PageIndex, selectId: updated.Id);
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private void AttachActiveEditor(PageViewModel page, ActiveTextEditorViewModel editor)
+    {
+        editor.TextChanged = () =>
+        {
+            Raise(nameof(HasUnsavedChanges));
+            Raise(nameof(Title));
+        };
+        _activeEditor = editor;
+        page.ActiveEditor = editor;
+        Raise(nameof(ActiveEditor));
+        Raise(nameof(HasActiveEditor));
+        Raise(nameof(AnnotationHint));
+    }
+
+    private void CloseActiveEditorUi()
+    {
+        if (_activeEditor is null) return;
+
+        var editor = _activeEditor;
+        editor.TextChanged = null;
+        _activeEditor = null;
+
+        if (editor.PageIndex >= 0 && editor.PageIndex < _pages.Count)
+            _pages[editor.PageIndex].ActiveEditor = null;
+        if (_selectedAnnotation is not null)
+            _selectedAnnotation.IsBeingEdited = false;
+
+        Raise(nameof(ActiveEditor));
+        Raise(nameof(HasActiveEditor));
+        Raise(nameof(AnnotationHint));
+    }
+
+    private void SyncStyleFrom(PdfColor color, double fontSize)
+    {
+        _syncingStyleFromSelection = true;
+        try
+        {
+            AnnotationColor = color;
+            AnnotationFontSize = fontSize;
+        }
+        finally
+        {
+            _syncingStyleFromSelection = false;
+        }
+    }
+
+    private void ReloadAllAnnotations()
+    {
+        if (_document is null) return;
+
+        try
+        {
+            var byPage = _document.GetAllFreeTextAnnotations();
+            for (var i = 0; i < _pages.Count; i++)
+            {
+                _pages[i].SetAnnotations(
+                    byPage.TryGetValue(i, out var items) ? items : Array.Empty<FreeTextAnnotation>());
+            }
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+        }
+    }
+
+    private void RefreshPageAnnotations(int pageIndex, string? selectId)
+    {
+        if (_document is null || pageIndex < 0 || pageIndex >= _pages.Count) return;
+
+        var items = _document.GetFreeTextAnnotations(pageIndex);
+        _pages[pageIndex].SetAnnotations(items);
+        var toSelect = selectId is null
+            ? null
+            : _pages[pageIndex].Annotations.FirstOrDefault(a => a.Id == selectId);
+        SelectAnnotation(toSelect);
+    }
+
+    private void ReportAnnotationError(Exception ex)
+    {
+        var reason = ex is PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
+        ErrorOccurred?.Invoke($"Não foi possível editar a anotação.\n\n{reason}");
     }
 
     /// <summary>Anexa um <see cref="EditableDocument"/> já aberto em memória (passa a ser dono do seu ciclo de vida).</summary>
@@ -225,6 +889,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
         _document = document;
         _document.Changed += OnDocumentChanged;
+        _document.Saved += OnDocumentSaved;
         _images = new PageImageRenderer(document);
 
         var pages = document.PageSizes.Select((size, i) => new PageViewModel(i, size, this)).ToList();
@@ -247,15 +912,20 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             page.ApplyZoom(_zoom);
         Relayout();
 
+        if (_isAnnotationMode)
+            ReloadAllAnnotations();
+
         Raise(nameof(Document));
         Raise(nameof(HasDocument));
         Raise(nameof(HasUnsavedChanges));
         Raise(nameof(IsSidebarShown));
+        Raise(nameof(IsAnnotationBarShown));
         Raise(nameof(Title));
         Raise(nameof(Zoom));
         Raise(nameof(ZoomText));
         Raise(nameof(CurrentPageIndex));
         Raise(nameof(PageIndicator));
+        CommandManager.InvalidateRequerySuggested();
 
         ScrollToOffsetRequested?.Invoke(0, CenteredHorizontalOffset());
         if (!_pendingInitialFit)
@@ -268,6 +938,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     {
         if (!ReferenceEquals(sender, _document)) return;
         ApplyDocumentChange(e.Change);
+    }
+
+    private void OnDocumentSaved(object? sender, EventArgs e)
+    {
+        if (_document is null || !ReferenceEquals(sender, _document)) return;
+        FilePath = _document.FilePath;
+        Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(Title));
+        CommandManager.InvalidateRequerySuggested();
     }
 
     private void ApplyDocumentChange(DocumentChange change)
@@ -343,8 +1022,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
 
         Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(Title));
         Raise(nameof(CurrentPageIndex));
         Raise(nameof(PageIndicator));
+        CommandManager.InvalidateRequerySuggested();
 
         SyncVisiblePages(force: true);
 
@@ -551,8 +1232,14 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     private void CloseDocument()
     {
+        CloseActiveEditorUi();
+        SelectAnnotation(null);
+
         if (_document is not null)
+        {
             _document.Changed -= OnDocumentChanged;
+            _document.Saved -= OnDocumentSaved;
+        }
 
         foreach (var page in _pages)
             page.Shutdown();
