@@ -107,6 +107,27 @@ public partial class MainWindow : Window
             await _viewModel.LoadRecentThumbnailsAsync();
     }
 
+    /// <summary>Traz a janela existente para frente quando outro arquivo é aberto pelo Explorador.</summary>
+    public void BringToFront()
+    {
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+
+        Activate();
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    /// <summary>Abre um PDF enviado por outra instância (ex.: clique duplo no Explorador) em uma nova aba.</summary>
+    public async Task OpenFileFromExternalAsync(string path)
+    {
+        while (_viewModel.IsBusy)
+            await Task.Delay(50);
+
+        await _viewModel.OpenAsync(path);
+    }
+
     protected override async void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
