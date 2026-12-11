@@ -244,6 +244,41 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
+    public async Task ReorderingAndInsertingInTheSameEdit_KeepsPositionsInSyncAndReusesViewModels()
+    {
+        var (vm, document) = Open(4);
+        var before = vm.Pages.ToArray();
+
+        await document.ApplyAsync((bytes, count) =>
+        {
+            // Move página 2 para o início, insere nova página na posição 1 e troca as duas últimas: [2, -1, 0, 3, 1].
+            var edited = EditPdf(bytes, pdf =>
+            {
+                pdf.Pages.MovePage(2, 0);
+                var inserted = new PdfPage();
+                inserted.Width = XUnit.FromPoint(88);
+                inserted.Height = XUnit.FromPoint(200);
+                pdf.Pages.Insert(1, inserted);
+                pdf.Pages.MovePage(4, 3);
+            });
+            var change = new DocumentChange(
+                count, count + 1, new[] { 2, -1, 0, 3, 1 },
+                removedIndexes: Array.Empty<int>(), insertedIndexes: new[] { 1 }, modifiedIndexes: Array.Empty<int>());
+            return (edited, change);
+        });
+
+        Assert.Equal(5, vm.Pages.Count);
+        Assert.Same(before[2], vm.Pages[0]);
+        Assert.DoesNotContain(vm.Pages[1], before);
+        Assert.Equal(88, vm.Pages[1].WidthPoints);
+        Assert.Same(before[0], vm.Pages[2]);
+        Assert.Same(before[3], vm.Pages[3]);
+        Assert.Same(before[1], vm.Pages[4]);
+        Assert.Equal(new[] { 0, 1, 2, 3, 4 }, Indexes(vm));
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
     public async Task ReplacingTheWholeDocument_BuildsANewListOfPages()
     {
         var (vm, document) = Open(3);
