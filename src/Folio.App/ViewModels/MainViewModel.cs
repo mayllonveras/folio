@@ -1003,47 +1003,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         _updatingCurrentFromScroll = true;
         try
         {
-            if (change.InsertedIndexes.Count == 0
-                && change.ModifiedIndexes.Count == 0
-                && change.RemovedIndexes.Count > 0
-                && IsOrderPreserving(change.NewToOldPageMap))
-            {
-                for (var i = change.RemovedIndexes.Count - 1; i >= 0; i--)
-                {
-                    var oldIndex = change.RemovedIndexes[i];
-                    _pages[oldIndex].Shutdown();
-                    _pages.RemoveAt(oldIndex);
-                }
-
-                for (var i = 0; i < _pages.Count; i++)
-                    _pages[i].SetIndex(i);
-            }
-            else if (change.RemovedIndexes.Count == 0
-                     && change.ModifiedIndexes.Count == 0
-                     && change.InsertedIndexes.Count > 0
-                     && IsOrderPreserving(change.NewToOldPageMap))
-            {
-                foreach (var insertIndex in change.InsertedIndexes)
-                {
-                    var page = new PageViewModel(insertIndex, newSizes[insertIndex], this);
-                    page.ApplyZoom(_zoom);
-                    _pages.Insert(insertIndex, page);
-                }
-
-                for (var i = 0; i < _pages.Count; i++)
-                    _pages[i].SetIndex(i);
-            }
-            else if (change.RemovedIndexes.Count == 0
-                     && change.InsertedIndexes.Count == 0
-                     && IsIdentityMap(change.NewToOldPageMap))
-            {
-                foreach (var modifiedIndex in change.ModifiedIndexes)
-                    _pages[modifiedIndex].UpdatePage(modifiedIndex, newSizes[modifiedIndex], _zoom);
-            }
-            else
-            {
-                ReconcilePages(change, newSizes, modifiedSet);
-            }
+            ReconcilePages(change, newSizes, modifiedSet);
 
             Relayout();
 
@@ -1080,9 +1040,6 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         HashSet<int>? modifiedSet)
     {
         var oldPages = _pages.ToArray();
-        foreach (var oldIndex in change.RemovedIndexes)
-            oldPages[oldIndex].Shutdown();
-
         var target = new PageViewModel[newSizes.Count];
         var keep = new HashSet<PageViewModel>(newSizes.Count);
         for (var i = 0; i < newSizes.Count; i++)
@@ -1110,7 +1067,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         for (var i = _pages.Count - 1; i >= 0; i--)
         {
             if (!keep.Contains(_pages[i]))
+            {
+                _pages[i].Shutdown();
                 _pages.RemoveAt(i);
+            }
         }
 
         for (var i = 0; i < target.Length; i++)
@@ -1118,37 +1078,24 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             if (i < _pages.Count && ReferenceEquals(_pages[i], target[i]))
                 continue;
 
-            var existingIndex = _pages.IndexOf(target[i]);
+            var existingIndex = -1;
+            if (change.NewToOldPageMap[i] >= 0)
+            {
+                for (var j = i + 1; j < _pages.Count; j++)
+                {
+                    if (ReferenceEquals(_pages[j], target[i]))
+                    {
+                        existingIndex = j;
+                        break;
+                    }
+                }
+            }
+
             if (existingIndex >= 0)
                 _pages.Move(existingIndex, i);
             else
                 _pages.Insert(i, target[i]);
         }
-    }
-
-    private static bool IsOrderPreserving(IReadOnlyList<int> map)
-    {
-        var previous = -1;
-        for (var i = 0; i < map.Count; i++)
-        {
-            var oldIndex = map[i];
-            if (oldIndex < 0) continue;
-            if (oldIndex <= previous) return false;
-            previous = oldIndex;
-        }
-
-        return true;
-    }
-
-    private static bool IsIdentityMap(IReadOnlyList<int> map)
-    {
-        for (var i = 0; i < map.Count; i++)
-        {
-            if (map[i] != i)
-                return false;
-        }
-
-        return true;
     }
 
     // ---- Área visível ----
