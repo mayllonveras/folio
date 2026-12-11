@@ -1,0 +1,27 @@
+name: Sugerir uma funcionalidade
+description: Uma ideia para o Folio fazer algo novo ou melhor.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes, veja se a ideia já está no [roteiro (#37)](https://github.com/mayllonveras/folio/issues/37) ou em outra issue.
+        O Folio se mede pelo que o Pré-visualização (Preview) do macOS faz com PDF.
+  - type: textarea
+    id: problema
+    attributes:
+      label: Que problema isso resolve
+      description: O que você tenta fazer hoje e não consegue (ou consegue com dificuldade).
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Como deveria funcionar
+      description: Se o Preview do macOS faz isso, descreva como ele faz.
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas que você considerou

@@ -45,7 +45,9 @@ do macOS para PDF. Escopo inicial:
   páginas funcionou em todos no PDFium. Em sequência, os dois cobriram 100%. Os bytes dos fluxos de imagem JPEG saem idênticos nos dois. Não troque a ordem nem
   remova o PDFium sem refazer essa validação. As falhas viram `PdfEditException` (mensagem em português);
   argumentos inválidos continuam como `ArgumentException`/`InvalidOperationException`.
-- Evitar bibliotecas AGPL (ex.: iText) sem decisão explícita do usuário.
+- **Licença do Folio: MIT** (decidida pelo usuário em 2026-12-11). Evitar bibliotecas AGPL/GPL ou pagas (ex.:
+  iText) sem decisão explícita do usuário. Toda dependência distribuída com o app entra no
+  `THIRD-PARTY-NOTICES.md` (e o texto da licença em `licenses/`, quando for longo).
 
 ### Comandos
 
@@ -94,6 +96,44 @@ dotnet run --project src/Folio.App -- caminho\arquivo.pdf
 Ctrl+O abrir · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
 Home/End primeira/última página · PageUp/PageDown rolar · arrastar um PDF para a janela abre.
 
+## Arquitetura e boas práticas
+
+A arquitetura é deliberadamente simples, porque o Folio é desenvolvido sobretudo com agentes de IA e, no
+futuro, com colaboradores humanos. Cada camada extra é mais um arquivo a ler e mais um lugar onde esquecer uma
+mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arquitetura-para-ia.md).
+
+### Onde mexer
+
+| Para… | Arquivos, nesta ordem | Testes |
+| --- | --- | --- |
+| Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`/`PdfOperations`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
+| Zoom, rolagem, páginas visíveis | `MainViewModel` (cálculos) e `MainWindow.xaml.cs` (só o que é visual) | `MainViewModelEditingTests`; ver #41 |
+| Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
+| Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
+| Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
+
+As issues #41, #42 e #43 vão encurtar a primeira linha; ao concluí-las, atualize esta tabela.
+
+### Princípios
+
+- **Duas camadas, sem cerimônia.** `Folio.Core` (sem UI) e `Folio.App` (WPF/MVVM sem bibliotecas). Sem Clean
+  Architecture, sem contêiner de injeção de dependência e sem camadas que só repassam chamadas: `new` explícito é
+  rastreável por busca de texto; um contêiner só falha em tempo de execução.
+- **Interface só quando se paga:** quando há duas implementações reais (`IPdfEditor`) ou quando ela isola uma
+  fronteira para teste (`IPageImageProvider`). Não crie `IAlgumaCoisa` com uma única implementação.
+- **Um lugar por regra.** Não duplique a mesma lógica em versões síncrona e assíncrona, nem em vários ramos de
+  `if` que fazem a mesma coisa. Se precisar das duas formas, uma chama a outra.
+- **Lógica que não depende de WPF fica fora da janela e tem teste.** O code-behind (`MainWindow.xaml.cs`) é só
+  para o que é visual. Toda mudança de comportamento vem com teste; os testes são como o agente enxerga o que
+  quebrou.
+- **Responsabilidade, não tamanho.** Um arquivo longo e coeso (como `EditableDocument`) está bem. Divida quando ele
+  mistura responsabilidades ligadas por flags compartilhadas (como o `MainViewModel` hoje).
+- **Prefira padrões e nomes convencionais** do .NET/WPF: o modelo e qualquer colaborador já os conhecem.
+- **Comentários explicam o porquê**, em português. Decisões que não dá para deduzir do código vão para a memória.
+- **Refatoração e mudança de comportamento em PRs separados**, para a revisão saber o que esperar.
+- **Documentação fiel ao código.** Ao mudar algo que este arquivo ou uma memória descreve, atualize-os no mesmo PR.
+  Documentação errada engana mais um agente do que documentação ausente.
+
 ## Idioma
 
 - Converse com o usuário em português do Brasil, com acentuação correta.
@@ -138,5 +178,8 @@ Protocolo:
 ## Fluxo de trabalho
 
 - Não faça `git push` nem crie PRs sem o usuário pedir. Commits locais, só quando pedido.
+- Um PR por issue, pequeno e com `Closes #N` na descrição. Siga o roteiro da #37 para escolher a próxima.
+- O projeto é software livre e aceita colaboradores: o `CONTRIBUTING.md` resume para pessoas o que este arquivo
+  detalha para agentes. Mantenha os dois coerentes e use o modelo de PR em `.github/pull_request_template.md`.
 - Não commite `.claude/settings.local.json`, `bin/`, `obj/`, `.vs/` ou arquivos de segredo.
 - Antes de instalar ferramentas ou baixar arquivos, avise o usuário.
