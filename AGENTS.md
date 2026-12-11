@@ -45,7 +45,9 @@ do macOS para PDF. Escopo inicial:
   páginas funcionou em todos no PDFium. Em sequência, os dois cobriram 100%. Os bytes dos fluxos de imagem JPEG saem idênticos nos dois. Não troque a ordem nem
   remova o PDFium sem refazer essa validação. As falhas viram `PdfEditException` (mensagem em português);
   argumentos inválidos continuam como `ArgumentException`/`InvalidOperationException`.
-- Evitar bibliotecas AGPL (ex.: iText) sem decisão explícita do usuário.
+- **Licença do Folio: MIT** (decidida pelo usuário em 2026-12-11). Evitar bibliotecas AGPL/GPL ou pagas (ex.:
+  iText) sem decisão explícita do usuário. Toda dependência distribuída com o app entra no
+  `THIRD-PARTY-NOTICES.md` (e o texto da licença em `licenses/`, quando for longo).
 
 ### Comandos
 
@@ -177,5 +179,7 @@ Protocolo:
 
 - Não faça `git push` nem crie PRs sem o usuário pedir. Commits locais, só quando pedido.
 - Um PR por issue, pequeno e com `Closes #N` na descrição. Siga o roteiro da #37 para escolher a próxima.
+- O projeto é software livre e aceita colaboradores: o `CONTRIBUTING.md` resume para pessoas o que este arquivo
+  detalha para agentes. Mantenha os dois coerentes e use o modelo de PR em `.github/pull_request_template.md`.
 - Não commite `.claude/settings.local.json`, `bin/`, `obj/`, `.vs/` ou arquivos de segredo.
 - Antes de instalar ferramentas ou baixar arquivos, avise o usuário.

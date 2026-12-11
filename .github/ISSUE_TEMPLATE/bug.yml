@@ -1,0 +1,44 @@
+name: Relatar um problema
+description: Algo não funciona como deveria.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por relatar! **Não anexe PDFs com dados pessoais.** Falhas de segurança vão pelo `SECURITY.md`, não por aqui.
+  - type: textarea
+    id: o-que-aconteceu
+    attributes:
+      label: O que aconteceu
+      description: Descreva o problema e o que você esperava que acontecesse.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Passos para reproduzir
+      placeholder: |
+        1. Abrir um PDF de 3 páginas
+        2. Apertar Ctrl+9
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: pdf
+    attributes:
+      label: Sobre o PDF
+      description: Acontece com qualquer PDF ou só com um? Se for um PDF público, coloque o link. Se der, gere um PDF sem dados pessoais que mostre o mesmo problema.
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do Folio
+      description: "Número da versão ou o commit (por exemplo, a saída de `git rev-parse --short HEAD`)."
+  - type: input
+    id: windows
+    attributes:
+      label: Windows e escala da tela
+      placeholder: Windows 11 23H2, escala 150%
+  - type: textarea
+    id: extra
+    attributes:
+      label: Capturas de tela ou mensagens de erro
