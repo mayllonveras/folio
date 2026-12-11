@@ -89,7 +89,9 @@ public partial class MainWindow : Window
             if (await _viewModel.ConfirmCloseAsync())
             {
                 _allowClose = true;
-                Close();
+                // Agenda o Close() para depois do retorno de OnClosing, evitando reentrância no WPF
+                // quando ConfirmCloseAsync() conclui de forma síncrona (ex.: ao escolher "Não salvar").
+                _ = Dispatcher.BeginInvoke(Close);
             }
         }
         finally
