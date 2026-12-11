@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
@@ -13,6 +13,10 @@
     <PackageReference Include="Docnet.Core" Version="2.6.0" />
     <!-- Fixado em 6.2.4 (MIT). A partir da 6.5.0 a licença é AGPL-3.0. -->
     <PackageReference Include="PDFsharp" Version="6.2.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Folio.Core.Tests" />
   </ItemGroup>
 
 </Project>
