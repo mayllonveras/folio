@@ -515,4 +515,55 @@ public sealed class PdfAnnotationsTests
         Assert.NotEmpty(selection.Rects);
         Assert.Contains("Folio", selection.Text, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void MergeLineRects_UnifiesGlyphBoxesIntoContinuousLineAndKeepsSeparateLines()
+    {
+        var input = new[]
+        {
+            new VisualRect(40, 62, 50, 74),
+            new VisualRect(52, 60, 64, 76), // altura ligeiramente maior + espaço de 2pt
+            new VisualRect(69, 61, 95, 74), // espaço de palavra de 5pt
+            new VisualRect(40, 88, 90, 102), // segunda linha
+        };
+
+        var merged = PdfAnnotations.MergeLineRects(input);
+
+        Assert.Equal(2, merged.Count);
+        Assert.Equal(new VisualRect(40, 60, 95, 76), merged[0]);
+        Assert.Equal(new VisualRect(40, 88, 90, 102), merged[1]);
+    }
+
+    [Fact]
+    public void AddHighlightVisual_SameOrOverlappingAreas_MergeIntoSingleHighlight()
+    {
+        var basePdf = BlankPdf(pages: 1);
+
+        // 1. Primeira marcação
+        var (pdf1, first) = PdfAnnotations.AddHighlightVisual(
+            basePdf, 0, new[] { new VisualRect(40, 60, 150, 76) }, PdfColor.HighlightYellow, "Ensinar que assim");
+
+        // 2. Seleciona o mesmo trecho novamente: não deve duplicar nem somar
+        var (pdf2, repeated) = PdfAnnotations.AddHighlightVisual(
+            pdf1, 0, new[] { new VisualRect(40, 60, 150, 76) }, PdfColor.HighlightYellow, "Ensinar que assim");
+        var afterRepeat = Assert.Single(PdfAnnotations.GetHighlightAnnotations(pdf2, 0));
+        Assert.Equal(repeated.Id, afterRepeat.Id);
+        Assert.Equal(40, afterRepeat.Left, 2);
+        Assert.Equal(110, afterRepeat.Width, 2);
+
+        // 3. Seleciona área sobreposta estendendo à direita: deve juntar em uma só
+        var (pdf3, extended) = PdfAnnotations.AddHighlightVisual(
+            pdf2, 0, new[] { new VisualRect(120, 60, 260, 76) }, PdfColor.HighlightYellow, "assim como Jesus");
+        var afterExtend = Assert.Single(PdfAnnotations.GetHighlightAnnotations(pdf3, 0));
+        Assert.Equal(extended.Id, afterExtend.Id);
+        var quad = Assert.Single(afterExtend.Quads);
+        Assert.Equal(40, quad.Left, 2);
+        Assert.Equal(260, quad.Right, 2);
+        Assert.Equal("Ensinar que assim como Jesus", afterExtend.Text);
+
+        // 4. Linha diferente sem sobreposição continua separada
+        var (pdf4, _) = PdfAnnotations.AddHighlightVisual(
+            pdf3, 0, new[] { new VisualRect(40, 90, 180, 106) }, PdfColor.HighlightYellow, "outra linha");
+        Assert.Equal(2, PdfAnnotations.GetHighlightAnnotations(pdf4, 0).Count);
+    }
 }
