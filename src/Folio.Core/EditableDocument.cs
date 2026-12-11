@@ -6,8 +6,14 @@ namespace Folio.Core;
 /// </summary>
 public sealed class EditableDocument : IDisposable
 {
+    // Quantos tratadores de Changed estão rodando nesta thread. Serve para falhar rápido, em vez de travar,
+    // se um tratador tentar editar de forma síncrona (o semáforo de edição está ocupado por quem disparou o evento).
+    [ThreadStatic]
+    private static int t_changedHandlerDepth;
+
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _editGate = new(1, 1);
+    private readonly IPdfEditor _editor;
 
     // Sempre alocado no heap de objetos fixados e nunca modificado após criado,
     // podendo ser compartilhado com segurança com o PdfRenderer atual.
@@ -17,14 +23,29 @@ public sealed class EditableDocument : IDisposable
     private bool _hasUnsavedChanges;
     private bool _disposed;
 
-    private EditableDocument(byte[] pinnedBytes, PdfRenderer renderer, string? filePath)
+    private EditableDocument(byte[] pinnedBytes, PdfRenderer renderer, string? filePath, IPdfEditor editor)
     {
         _bytes = pinnedBytes;
         _renderer = renderer;
         _filePath = filePath;
+        _editor = editor;
     }
 
-    /// <summary>Disparado logo após uma edição ser aplicada ao estado do documento.</summary>
+    /// <summary>
+    /// Motor usado quando nenhum é informado: o PDFsharp primeiro e, se ele não conseguir processar o PDF,
+    /// o PDFium (ver <see cref="FallbackPdfEditor"/>).
+    /// </summary>
+    public static IPdfEditor DefaultEditor { get; } =
+        new FallbackPdfEditor(PdfSharpEditor.Instance, PdfiumEditor.Instance);
+
+    /// <summary>Motor que executa as edições deste documento.</summary>
+    public IPdfEditor Editor => _editor;
+
+    /// <summary>
+    /// Disparado logo após uma edição ser aplicada ao estado do documento. O evento roda com o documento ainda
+    /// "ocupado": um tratador <b>não pode</b> chamar <see cref="Apply"/> ou as operações síncronas (lançam
+    /// <see cref="InvalidOperationException"/>); para encadear outra edição, use as versões assíncronas.
+    /// </summary>
     public event EventHandler<DocumentChangedEventArgs>? Changed;
 
     /// <summary>Caminho de origem no disco, ou <c>null</c> se o documento foi aberto só a partir de bytes.</summary>
@@ -68,23 +89,26 @@ public sealed class EditableDocument : IDisposable
         }
     }
 
-    /// <summary>Abre um PDF do disco para edição em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.</summary>
-    public static EditableDocument Open(string path)
+    /// <summary>
+    /// Abre um PDF do disco para edição em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.
+    /// <paramref name="editor"/> é o motor das edições; o padrão é o <see cref="DefaultEditor"/>.
+    /// </summary>
+    public static EditableDocument Open(string path, IPdfEditor? editor = null)
     {
         var pinned = PdfRenderer.ReadPinnedFile(path);
         var renderer = PdfRenderer.OpenPinned(pinned);
-        return new EditableDocument(pinned, renderer, path);
+        return new EditableDocument(pinned, renderer, path, editor ?? DefaultEditor);
     }
 
     /// <summary>Abre um PDF a partir de bytes já em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.</summary>
-    public static EditableDocument Open(ReadOnlySpan<byte> pdfBytes, string? filePath = null)
+    public static EditableDocument Open(ReadOnlySpan<byte> pdfBytes, string? filePath = null, IPdfEditor? editor = null)
     {
         if (pdfBytes.IsEmpty)
             throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
 
         var pinned = PdfRenderer.PinCopy(pdfBytes);
         var renderer = PdfRenderer.OpenPinned(pinned);
-        return new EditableDocument(pinned, renderer, filePath);
+        return new EditableDocument(pinned, renderer, filePath, editor ?? DefaultEditor);
     }
 
     /// <summary>Renderiza a página <paramref name="pageIndex"/> usando o <see cref="PdfRenderer"/> atual.</summary>
@@ -135,7 +159,7 @@ public sealed class EditableDocument : IDisposable
 
         return Apply((bytes, oldPageCount) =>
         {
-            var updated = PdfOperations.RemovePages(bytes, indexes);
+            var updated = _editor.RemovePages(bytes, indexes);
             return (updated, DocumentChange.ForRemovedPages(oldPageCount, indexes));
         });
     }
@@ -148,7 +172,7 @@ public sealed class EditableDocument : IDisposable
 
         return ApplyAsync((bytes, oldPageCount) =>
         {
-            var updated = PdfOperations.RemovePages(bytes, indexes);
+            var updated = _editor.RemovePages(bytes, indexes);
             return (updated, DocumentChange.ForRemovedPages(oldPageCount, indexes));
         }, markUnsaved: true, cancellationToken);
     }
@@ -157,7 +181,7 @@ public sealed class EditableDocument : IDisposable
     public DocumentChange InsertBlankPage(int atIndex)
         => Apply((bytes, oldPageCount) =>
         {
-            var updated = PdfOperations.InsertBlankPage(bytes, atIndex);
+            var updated = _editor.InsertBlankPage(bytes, atIndex);
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, insertedCount: 1));
         });
 
@@ -165,7 +189,7 @@ public sealed class EditableDocument : IDisposable
     public Task<DocumentChange> InsertBlankPageAsync(int atIndex, CancellationToken cancellationToken = default)
         => ApplyAsync((bytes, oldPageCount) =>
         {
-            var updated = PdfOperations.InsertBlankPage(bytes, atIndex);
+            var updated = _editor.InsertBlankPage(bytes, atIndex);
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, insertedCount: 1));
         }, markUnsaved: true, cancellationToken);
 
@@ -177,7 +201,7 @@ public sealed class EditableDocument : IDisposable
 
         return Apply((bytes, oldPageCount) =>
         {
-            var updated = PdfOperations.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
+            var updated = _editor.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
         });
     }
@@ -194,7 +218,7 @@ public sealed class EditableDocument : IDisposable
 
         return ApplyAsync((bytes, oldPageCount) =>
         {
-            var updated = PdfOperations.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
+            var updated = _editor.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
         }, markUnsaved: true, cancellationToken);
     }
@@ -208,7 +232,7 @@ public sealed class EditableDocument : IDisposable
         return Apply((bytes, oldPageCount) =>
         {
             var sourceBytes = ReadSourceBytes(sourcePath);
-            var updated = PdfOperations.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
+            var updated = _editor.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
         });
     }
@@ -226,7 +250,7 @@ public sealed class EditableDocument : IDisposable
         return ApplyAsync((bytes, oldPageCount) =>
         {
             var sourceBytes = ReadSourceBytes(sourcePath);
-            var updated = PdfOperations.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
+            var updated = _editor.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
         }, markUnsaved: true, cancellationToken);
     }
@@ -244,6 +268,11 @@ public sealed class EditableDocument : IDisposable
     {
         ArgumentNullException.ThrowIfNull(edit);
 
+        if (t_changedHandlerDepth > 0)
+            throw new InvalidOperationException(
+                "Não é possível editar de forma síncrona dentro do evento Changed (o documento está ocupado): " +
+                "use a versão assíncrona, que espera o fim do evento.");
+
         _editGate.Wait();
         try
         {
@@ -253,7 +282,7 @@ public sealed class EditableDocument : IDisposable
 
             try
             {
-                Changed?.Invoke(this, new DocumentChangedEventArgs(change));
+                RaiseChanged(change);
             }
             finally
             {
@@ -291,7 +320,7 @@ public sealed class EditableDocument : IDisposable
             var oldRenderer = Commit(pinnedBytes, newRenderer, markUnsaved);
             try
             {
-                Changed?.Invoke(this, new DocumentChangedEventArgs(change));
+                RaiseChanged(change);
             }
             finally
             {
@@ -318,6 +347,19 @@ public sealed class EditableDocument : IDisposable
         }
 
         renderer?.Dispose();
+    }
+
+    private void RaiseChanged(DocumentChange change)
+    {
+        t_changedHandlerDepth++;
+        try
+        {
+            Changed?.Invoke(this, new DocumentChangedEventArgs(change));
+        }
+        finally
+        {
+            t_changedHandlerDepth--;
+        }
     }
 
     private (byte[] Snapshot, int PageCount) CaptureSnapshot()
