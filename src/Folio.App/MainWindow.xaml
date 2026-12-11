@@ -92,13 +92,6 @@
                         <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7A6;"/>
                     </Button>
                     <Border Width="1" Height="18" Margin="4,0,6,0" Background="{StaticResource DividerBrush}"/>
-                    <ToggleButton Style="{StaticResource ToolbarToggle}" IsChecked="{Binding ShowSidebar}"
-                                  ToolTip="Mostrar ou ocultar as miniaturas">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE700;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Miniaturas"/>
-                        </StackPanel>
-                    </ToggleButton>
                     <ToggleButton Style="{StaticResource ToolbarToggle}"
                                   IsChecked="{Binding IsAnnotationMode, Mode=TwoWay}"
                                   IsEnabled="{Binding HasDocument}"
@@ -121,23 +114,6 @@
                             <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8F4;"/>
                             <TextBlock Margin="8,0,0,0" Text="Inserir PDF…"/>
                         </StackPanel>
-                    </Button>
-                </StackPanel>
-
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding FitWidthCommand}"
-                            ToolTip="Ajustar à largura (Ctrl+9)" Content="Ajustar largura"/>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding ActualSizeCommand}"
-                            ToolTip="Tamanho real (Ctrl+0)" Content="Tamanho real"/>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding ZoomOutCommand}"
-                            ToolTip="Diminuir (Ctrl+-)">
-                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE71F;"/>
-                    </Button>
-                    <TextBlock Width="52" TextAlignment="Center" VerticalAlignment="Center"
-                               Text="{Binding ZoomText}"/>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding ZoomInCommand}"
-                            ToolTip="Aumentar (Ctrl++)">
-                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8A3;"/>
                     </Button>
                 </StackPanel>
             </DockPanel>
@@ -438,18 +414,48 @@
                             Background="{StaticResource ToolbarBrush}"/>
                 </StackPanel>
             </Grid>
+
+            <!-- Botão flutuante das miniaturas: sempre fixo no canto superior esquerdo -->
+            <ToggleButton Grid.Column="0" Grid.ColumnSpan="2"
+                          Style="{StaticResource FloatingIconToggle}"
+                          HorizontalAlignment="Left" VerticalAlignment="Top"
+                          Margin="10,10,0,0"
+                          IsChecked="{Binding ShowSidebar}"
+                          Visibility="{Binding HasDocument, Converter={StaticResource BoolToVisibility}}"
+                          ToolTip="Mostrar ou ocultar as miniaturas">
+                <TextBlock Style="{StaticResource GlyphText}" Text="&#xE700;"/>
+            </ToggleButton>
         </Grid>
 
         <!-- Barra de status -->
         <Border Grid.Row="3" Background="{StaticResource ToolbarBrush}"
                 BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,1,0,0">
             <DockPanel Margin="12,4">
-                <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0"
+                <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center"
                            Foreground="{StaticResource SubtleTextBrush}" Text="{Binding PageIndicator}"/>
-                <TextBlock x:Name="PrintStatusText" DockPanel.Dock="Right" Margin="16,0,0,0" Visibility="Collapsed"
+                <Border DockPanel.Dock="Right" Width="1" Height="18" Margin="10,0"
+                        VerticalAlignment="Center" Background="{StaticResource DividerBrush}"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding FitWidthCommand}"
+                            ToolTip="Ajustar à largura (Ctrl+9)" Content="Ajustar largura"/>
+                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding ActualSizeCommand}"
+                            ToolTip="Tamanho real (Ctrl+0)" Content="Tamanho real"/>
+                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding ZoomOutCommand}"
+                            ToolTip="Diminuir (Ctrl+-)">
+                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE71F;"/>
+                    </Button>
+                    <TextBlock Width="52" TextAlignment="Center" VerticalAlignment="Center"
+                               Text="{Binding ZoomText}"/>
+                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding ZoomInCommand}"
+                            ToolTip="Aumentar (Ctrl++)">
+                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8A3;"/>
+                    </Button>
+                </StackPanel>
+                <TextBlock x:Name="PrintStatusText" DockPanel.Dock="Right" Margin="0,0,16,0"
+                           VerticalAlignment="Center" Visibility="Collapsed"
                            Foreground="{StaticResource SubtleTextBrush}"/>
-                <TextBlock Foreground="{StaticResource SubtleTextBrush}" TextTrimming="CharacterEllipsis"
-                           Text="{Binding FilePath}"/>
+                <TextBlock VerticalAlignment="Center" Foreground="{StaticResource SubtleTextBrush}"
+                           TextTrimming="CharacterEllipsis" Text="{Binding FilePath}"/>
             </DockPanel>
         </Border>
     </Grid>
