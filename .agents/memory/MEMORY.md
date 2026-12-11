@@ -1,6 +1,8 @@
 - [Nome do projeto: Folio](projeto-nome-folio.md) — nome escolhido, escopo e repositório
 - [Regras em AGENTS.md](regras-em-agents-md.md) — regras só no AGENTS.md, memória compartilhada no repo
 - [Motor de edição](motor-de-edicao.md) — PDFsharp 6.2.4 primeiro, PDFium como alternativa automática; validado em 768 PDFs reais (100% cobertos)
-- [Roteiro nas issues](roteiro-nas-issues.md) — plano de funcionalidades nas issues do GitHub; #37 é o roteiro, comece por #1 e #10
+- [Roteiro nas issues](roteiro-nas-issues.md) — plano de funcionalidades nas issues do GitHub; #37 é o roteiro; #1 feita, próximas: refatorações #41 a #43, depois #2 a #9
 - [Renderização PDFium](renderizacao-pdfium.md) — PDFium direto, não o leitor do Docnet (derrubava o processo); thread única e buffer fixo
 - [Stack](stack-proposta.md) — WPF confirmado pelo usuário + PDFium (render) + PDFsharp 6.2.4 (MIT, edição de páginas em memória; 6.5+ é AGPL)
+- [Arquitetura para IA](arquitetura-para-ia.md) — manter 2 camadas, sem DI/Clean Architecture; refatorações #41 a #43
+- [Abrir como software livre](abrir-como-software-livre.md) — objetivo futuro do usuário; falta licença, CONTRIBUTING, CI etc.
