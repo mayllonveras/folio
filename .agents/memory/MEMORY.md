@@ -2,4 +2,4 @@
 - [Regras em AGENTS.md](regras-em-agents-md.md) — regras só no AGENTS.md, memória compartilhada no repo
 - [Roteiro nas issues](roteiro-nas-issues.md) — plano de funcionalidades nas issues do GitHub; #37 é o roteiro, comece por #1 e #10
 - [Renderização PDFium](renderizacao-pdfium.md) — PDFium direto, não o leitor do Docnet (derrubava o processo); thread única e buffer fixo
-- [Stack](stack-proposta.md) — WPF + PDFium + PDFsharp fixado em 6.2.4 (MIT; 6.5+ é AGPL), WPF aguardando confirmação
+- [Stack](stack-proposta.md) — WPF confirmado + PDFium (render) + PDFsharp 6.2.4 (MIT, edição de páginas em memória; 6.5+ é AGPL)
