@@ -10,6 +10,14 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- Ícone do executável (Explorer, barra de tarefas, Alt+Tab) -->
+    <ApplicationIcon>Assets\Folio.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Logo embutida para a janela e a tela inicial -->
+    <Resource Include="Assets\Folio.ico" />
+    <Resource Include="Assets\Folio.png" />
+  </ItemGroup>
 
 </Project>
