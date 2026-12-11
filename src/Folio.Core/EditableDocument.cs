@@ -6,11 +6,6 @@ namespace Folio.Core;
 /// </summary>
 public sealed class EditableDocument : IDisposable
 {
-    // Quantos tratadores de Changed estão rodando nesta thread. Serve para falhar rápido, em vez de travar,
-    // se um tratador tentar editar de forma síncrona (o semáforo de edição está ocupado por quem disparou o evento).
-    [ThreadStatic]
-    private static int t_changedHandlerDepth;
-
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _editGate = new(1, 1);
     private readonly IPdfEditor _editor;
@@ -44,8 +39,8 @@ public sealed class EditableDocument : IDisposable
 
     /// <summary>
     /// Disparado logo após uma edição ser aplicada ao estado do documento. O evento roda com o documento ainda
-    /// "ocupado": um tratador <b>não pode</b> chamar <see cref="Apply"/> ou as operações síncronas (lançam
-    /// <see cref="InvalidOperationException"/>); para encadear outra edição, use as versões assíncronas.
+    /// "ocupado" (o semáforo de edição só é liberado depois): para encadear outra edição a partir do tratador,
+    /// apenas inicie o método <c>...Async</c> sem aguardá-lo nem bloqueá-lo de forma síncrona.
     /// </summary>
     public event EventHandler<DocumentChangedEventArgs>? Changed;
 
@@ -235,19 +230,6 @@ public sealed class EditableDocument : IDisposable
 
     // ---- Operações de página integradas ----
 
-    /// <summary>Remove as páginas indicadas em memória e reabre o renderizador.</summary>
-    public DocumentChange RemovePages(IEnumerable<int> pageIndexes)
-    {
-        ArgumentNullException.ThrowIfNull(pageIndexes);
-        var indexes = pageIndexes.Distinct().OrderBy(i => i).ToArray();
-
-        return Apply((bytes, oldPageCount) =>
-        {
-            var updated = _editor.RemovePages(bytes, indexes);
-            return (updated, DocumentChange.ForRemovedPages(oldPageCount, indexes));
-        });
-    }
-
     /// <summary>Remove as páginas indicadas fora da thread chamadora e aplica o novo estado ao retornar.</summary>
     public Task<DocumentChange> RemovePagesAsync(IEnumerable<int> pageIndexes, CancellationToken cancellationToken = default)
     {
@@ -261,15 +243,7 @@ public sealed class EditableDocument : IDisposable
         }, markUnsaved: true, cancellationToken);
     }
 
-    /// <summary>Insere uma página em branco em <paramref name="atIndex"/> com o tamanho da página vizinha.</summary>
-    public DocumentChange InsertBlankPage(int atIndex)
-        => Apply((bytes, oldPageCount) =>
-        {
-            var updated = _editor.InsertBlankPage(bytes, atIndex);
-            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, insertedCount: 1));
-        });
-
-    /// <summary>Insere uma página em branco fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    /// <summary>Insere uma página em branco em <paramref name="atIndex"/> com o tamanho da página vizinha, fora da thread chamadora.</summary>
     public Task<DocumentChange> InsertBlankPageAsync(int atIndex, CancellationToken cancellationToken = default)
         => ApplyAsync((bytes, oldPageCount) =>
         {
@@ -277,20 +251,7 @@ public sealed class EditableDocument : IDisposable
             return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, insertedCount: 1));
         }, markUnsaved: true, cancellationToken);
 
-    /// <summary>Copia páginas de <paramref name="sourcePdfBytes"/> para a posição <paramref name="atIndex"/>.</summary>
-    public DocumentChange InsertPagesFrom(ReadOnlyMemory<byte> sourcePdfBytes, IEnumerable<int> sourcePageIndexes, int atIndex)
-    {
-        ArgumentNullException.ThrowIfNull(sourcePageIndexes);
-        var indexes = sourcePageIndexes.ToArray();
-
-        return Apply((bytes, oldPageCount) =>
-        {
-            var updated = _editor.InsertPagesFrom(bytes, sourcePdfBytes, indexes, atIndex);
-            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
-        });
-    }
-
-    /// <summary>Copia páginas de <paramref name="sourcePdfBytes"/> fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    /// <summary>Copia páginas de <paramref name="sourcePdfBytes"/> para a posição <paramref name="atIndex"/> fora da thread chamadora.</summary>
     public Task<DocumentChange> InsertPagesFromAsync(
         ReadOnlyMemory<byte> sourcePdfBytes,
         IEnumerable<int> sourcePageIndexes,
@@ -307,21 +268,7 @@ public sealed class EditableDocument : IDisposable
         }, markUnsaved: true, cancellationToken);
     }
 
-    /// <summary>Copia páginas do arquivo <paramref name="sourcePath"/> para a posição <paramref name="atIndex"/>.</summary>
-    public DocumentChange InsertPagesFrom(string sourcePath, IEnumerable<int> sourcePageIndexes, int atIndex)
-    {
-        ArgumentNullException.ThrowIfNull(sourcePageIndexes);
-        var indexes = sourcePageIndexes.ToArray();
-
-        return Apply((bytes, oldPageCount) =>
-        {
-            var sourceBytes = ReadSourceBytes(sourcePath);
-            var updated = _editor.InsertPagesFrom(bytes, sourceBytes, indexes, atIndex);
-            return (updated, DocumentChange.ForInsertedPages(oldPageCount, atIndex, indexes.Length));
-        });
-    }
-
-    /// <summary>Copia páginas do arquivo <paramref name="sourcePath"/> fora da thread chamadora e aplica o novo estado ao retornar.</summary>
+    /// <summary>Copia páginas do arquivo <paramref name="sourcePath"/> para a posição <paramref name="atIndex"/> fora da thread chamadora.</summary>
     public Task<DocumentChange> InsertPagesFromAsync(
         string sourcePath,
         IEnumerable<int> sourcePageIndexes,
@@ -394,49 +341,9 @@ public sealed class EditableDocument : IDisposable
     // ---- Ponto de extensão para operações futuras (girar, reordenar, anotar, desfazer/refazer) ----
 
     /// <summary>
-    /// Aplica uma transformação arbitrária sobre os bytes atuais, reabre o <see cref="PdfRenderer"/>
-    /// com o resultado e dispara <see cref="Changed"/>. Se a operação ou a reabertura falhar,
-    /// o documento permanece inalterado.
-    /// </summary>
-    public DocumentChange Apply(
-        Func<ReadOnlyMemory<byte>, int, (byte[] NewBytes, DocumentChange Change)> edit,
-        bool markUnsaved = true)
-    {
-        ArgumentNullException.ThrowIfNull(edit);
-
-        if (t_changedHandlerDepth > 0)
-            throw new InvalidOperationException(
-                "Não é possível editar de forma síncrona dentro do evento Changed (o documento está ocupado): " +
-                "use a versão assíncrona, que espera o fim do evento.");
-
-        _editGate.Wait();
-        try
-        {
-            var (snapshot, oldPageCount) = CaptureSnapshot();
-            var (pinnedBytes, newRenderer, change) = BuildNextState(snapshot, oldPageCount, edit);
-            var oldRenderer = Commit(pinnedBytes, newRenderer, markUnsaved);
-
-            try
-            {
-                RaiseChanged(change);
-            }
-            finally
-            {
-                oldRenderer.Dispose();
-            }
-
-            return change;
-        }
-        finally
-        {
-            _editGate.Release();
-        }
-    }
-
-    /// <summary>
-    /// Versão assíncrona de <see cref="Apply"/>: executa a edição e a abertura do novo renderizador
-    /// em segundo plano, aplica o estado e dispara <see cref="Changed"/> no contexto do chamador
-    /// (por exemplo, a thread da interface no WPF).
+    /// Aplica uma transformação arbitrária sobre os bytes atuais em segundo plano, reabre o <see cref="PdfRenderer"/>
+    /// com o resultado e dispara <see cref="Changed"/> no contexto do chamador (por exemplo, a thread da interface no
+    /// WPF). Se a operação ou a reabertura falhar, o documento permanece inalterado.
     /// </summary>
     public async Task<DocumentChange> ApplyAsync(
         Func<ReadOnlyMemory<byte>, int, (byte[] NewBytes, DocumentChange Change)> edit,
@@ -456,7 +363,7 @@ public sealed class EditableDocument : IDisposable
             var oldRenderer = Commit(pinnedBytes, newRenderer, markUnsaved);
             try
             {
-                RaiseChanged(change);
+                Changed?.Invoke(this, new DocumentChangedEventArgs(change));
             }
             finally
             {
@@ -483,19 +390,6 @@ public sealed class EditableDocument : IDisposable
         }
 
         renderer?.Dispose();
-    }
-
-    private void RaiseChanged(DocumentChange change)
-    {
-        t_changedHandlerDepth++;
-        try
-        {
-            Changed?.Invoke(this, new DocumentChangedEventArgs(change));
-        }
-        finally
-        {
-            t_changedHandlerDepth--;
-        }
     }
 
     private (byte[] Snapshot, int PageCount) CaptureSnapshot()

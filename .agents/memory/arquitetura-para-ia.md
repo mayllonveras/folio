@@ -13,13 +13,14 @@ Conclusão: manter **duas camadas** (Core sem UI + App WPF/MVVM sem bibliotecas)
 camadas de repasse, interfaces com uma implementação e mapeadores fazem cada funcionalidade tocar mais arquivos,
 gastam contexto e criam lugares para esquecer uma mudança (ex.: registro no contêiner, que só falha em execução).
 O que mais ajuda a IA é localidade, testes (são o "olho" do agente) e documentação do porquê fiel ao código.
-Pontos fracos encontrados viraram as issues #41 (layout/zoom do `MainViewModel` sem teste), #42 (quatro caminhos
-em `ApplyDocumentChange`) e #43 (operação de página repetida em sync/async e em camada de repasse).
+Pontos fracos encontrados viraram as issues #41 (layout/zoom do `MainViewModel` sem teste), #42
+(quatro caminhos em `ApplyDocumentChange`) e #43 (operação de página repetida em sync/async e em camada de
+repasse — concluída: `PdfOperations` movida para `PdfSharpEditor` e `EditableDocument` só com operações `...Async`).
 Relatório completo: https://claude.ai/artifact/38Q9noqXZRDjNLbw5hnNWb (feito antes do PR #40; o PR #40 já criou
 `IPdfEditor` e os testes do app).
 
 **Como aplicar:** não proponha camadas, contêiner de DI ou interfaces novas sem duas implementações reais ou uma
-fronteira de teste. Ao concluir #42 e #43, atualize a tabela "Onde mexer" do `AGENTS.md`. A #41 está feita:
+fronteira de teste. Ao concluir #42, atualize a tabela "Onde mexer" do `AGENTS.md`. A #41 está feita:
 os cálculos de zoom e rolagem foram para `PageLayout`, testado sem janela.
 
 Relacionado: [[motor-de-edicao]], [[regras-em-agents-md]], [[abrir-como-software-livre]].

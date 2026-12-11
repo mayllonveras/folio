@@ -66,7 +66,7 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void RemovePages_UpdatesBytesReopensRendererAndReportsChangedMapping()
+    public async Task RemovePages_UpdatesBytesReopensRendererAndReportsChangedMapping()
     {
         var bytes = CreateColoredPdfBytes(
             (100, 100, XBrushes.Red),
@@ -77,7 +77,7 @@ public sealed class EditableDocumentTests : IDisposable
         DocumentChange? notified = null;
         doc.Changed += (_, e) => notified = e.Change;
 
-        var change = doc.RemovePages(new[] { 1 });
+        var change = await doc.RemovePagesAsync(new[] { 1 });
 
         Assert.True(doc.HasUnsavedChanges);
         Assert.Same(change, notified);
@@ -105,12 +105,12 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void InsertBlankPage_InsertsWhitePageWithNeighborSizeAndMarksOnlyItToRender()
+    public async Task InsertBlankPage_InsertsWhitePageWithNeighborSizeAndMarksOnlyItToRender()
     {
         var bytes = CreateColoredPdfBytes((120, 180, XBrushes.Red), (200, 260, XBrushes.Blue));
         using var doc = EditableDocument.Open(bytes);
 
-        var change = doc.InsertBlankPage(1);
+        var change = await doc.InsertBlankPageAsync(1);
 
         Assert.True(doc.HasUnsavedChanges);
         Assert.Equal(3, doc.PageCount);
@@ -127,14 +127,14 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void InsertPagesFrom_BytesAndFile_InsertsPagesAndAllowsReopening()
+    public async Task InsertPagesFrom_BytesAndFile_InsertsPagesAndAllowsReopening()
     {
         var target = CreateColoredPdfBytes((100, 100, XBrushes.Red));
         var sourceBytes = CreateColoredPdfBytes((120, 120, XBrushes.Green), (140, 140, XBrushes.Blue));
         var sourcePath = SavePdf("source.pdf", sourceBytes);
 
         using var doc = EditableDocument.Open(target);
-        var change = doc.InsertPagesFrom(sourcePath, new[] { 1, 0 }, 1);
+        var change = await doc.InsertPagesFromAsync(sourcePath, new[] { 1, 0 }, 1);
 
         Assert.Equal(3, doc.PageCount);
         Assert.Equal(new[] { 1, 2 }, change.InsertedIndexes);
@@ -154,13 +154,13 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void Apply_InPlaceModification_ReportsOnlyModifiedPagesAndUpdatesRenderedSize()
+    public async Task Apply_InPlaceModification_ReportsOnlyModifiedPagesAndUpdatesRenderedSize()
     {
         var bytes = CreateColoredPdfBytes((100, 200, XBrushes.Red), (120, 240, XBrushes.Blue));
         using var doc = EditableDocument.Open(bytes);
 
         // Simula uma rotação de 90 graus na página 1 (futura issue #8).
-        var change = doc.Apply((currentBytes, oldCount) =>
+        var change = await doc.ApplyAsync((currentBytes, oldCount) =>
         {
             using var pdf = PdfReader.Open(new MemoryStream(currentBytes.ToArray(), writable: false), PdfDocumentOpenMode.Modify);
             pdf.Pages[1].Rotate = (pdf.Pages[1].Rotate + 90) % 360;
@@ -182,7 +182,7 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void FailedEdit_LeavesDocumentIntactAndDoesNotRaiseChanged()
+    public async Task FailedEdit_LeavesDocumentIntactAndDoesNotRaiseChanged()
     {
         var bytes = CreateColoredPdfBytes((100, 100, XBrushes.Red), (200, 200, XBrushes.Blue));
         using var doc = EditableDocument.Open(bytes);
@@ -191,14 +191,14 @@ public sealed class EditableDocumentTests : IDisposable
         doc.Changed += (_, _) => changedCount++;
 
         // Remoção inválida (todas as páginas).
-        Assert.Throws<InvalidOperationException>(() => doc.RemovePages(new[] { 0, 1 }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => doc.RemovePagesAsync(new[] { 0, 1 }));
 
         // Operação personalizada que devolve bytes corrompidos.
-        Assert.Throws<PdfOpenException>(() => doc.Apply((_, oldCount) =>
+        await Assert.ThrowsAsync<PdfOpenException>(() => doc.ApplyAsync((_, oldCount) =>
             ("corrompido"u8.ToArray(), DocumentChange.ForModifiedPages(oldCount, new[] { 0 }))));
 
         // Operação personalizada com DocumentChange inconsistente.
-        Assert.Throws<InvalidOperationException>(() => doc.Apply((current, oldCount) =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() => doc.ApplyAsync((current, oldCount) =>
             (current.ToArray(), DocumentChange.ForInsertedPages(oldCount, 0, 1))));
 
         Assert.Equal(0, changedCount);
@@ -209,12 +209,12 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void MarkSaved_ClearsUnsavedFlagAndUpdatesFilePath()
+    public async Task MarkSaved_ClearsUnsavedFlagAndUpdatesFilePath()
     {
         var bytes = CreateColoredPdfBytes((100, 100, XBrushes.Red));
         using var doc = EditableDocument.Open(bytes);
 
-        doc.InsertBlankPage(1);
+        await doc.InsertBlankPageAsync(1);
         Assert.True(doc.HasUnsavedChanges);
 
         var newPath = Path.Combine(_dir, "salvo.pdf");
@@ -247,18 +247,18 @@ public sealed class EditableDocumentTests : IDisposable
     }
 
     [Fact]
-    public void RepeatedEditsAndRendersWithGarbageCollection_DoNotCrash()
+    public async Task RepeatedEditsAndRendersWithGarbageCollection_DoNotCrash()
     {
         var bytes = CreateColoredPdfBytes((100, 100, XBrushes.Red), (200, 200, XBrushes.Blue));
         using var doc = EditableDocument.Open(bytes);
 
         for (var i = 0; i < 40; i++)
         {
-            doc.InsertBlankPage(1);
+            await doc.InsertBlankPageAsync(1);
             Assert.Equal(3, doc.PageCount);
             Assert.Equal(100, doc.RenderPage(1, 1.0).PixelWidth);
 
-            doc.RemovePages(new[] { 1 });
+            await doc.RemovePagesAsync(new[] { 1 });
             Assert.Equal(2, doc.PageCount);
             Assert.Equal(200, doc.RenderPage(1, 1.0).PixelWidth);
 

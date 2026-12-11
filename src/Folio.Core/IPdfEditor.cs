@@ -21,19 +21,3 @@ public interface IPdfEditor
         IEnumerable<int> sourcePageIndexes,
         int atIndex);
 }
-
-/// <summary>Motor de edição baseado no PDFsharp 6.2.4 (MIT): é o padrão do <see cref="EditableDocument"/>.</summary>
-public sealed class PdfSharpEditor : IPdfEditor
-{
-    public static PdfSharpEditor Instance { get; } = new();
-
-    public byte[] RemovePages(ReadOnlyMemory<byte> pdf, IEnumerable<int> pageIndexes)
-        => PdfOperations.RemovePages(pdf, pageIndexes);
-
-    public byte[] InsertBlankPage(ReadOnlyMemory<byte> pdf, int atIndex)
-        => PdfOperations.InsertBlankPage(pdf, atIndex);
-
-    public byte[] InsertPagesFrom(
-        ReadOnlyMemory<byte> target, ReadOnlyMemory<byte> source, IEnumerable<int> sourcePageIndexes, int atIndex)
-        => PdfOperations.InsertPagesFrom(target, source, sourcePageIndexes, atIndex);
-}

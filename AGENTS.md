@@ -26,10 +26,10 @@ do macOS para PDF. Escopo inicial:
     `PageLayout` faz os cálculos de posição, zoom e rolagem (sem WPF, com testes); `PageImageRenderer` renderiza
     fora da thread da interface;
   - `src/Folio.Core`: sem UI. `EditableDocument` (documento editável em memória; só conhece o motor pela
-    interface `IPdfEditor`), com os motores `PdfSharpEditor` (usa `PdfOperations`), `PdfiumEditor` e
-    `FallbackPdfEditor`, que tenta o primeiro e, se ele lançar `PdfEditException`, o segundo. O motor padrão
-    é `EditableDocument.DefaultEditor` = PDFsharp e, como alternativa, PDFium. `PdfRenderer` abre e renderiza
-    com o PDFium;
+    interface `IPdfEditor` e expõe apenas operações de edição `...Async`), com os motores `PdfSharpEditor`,
+    `PdfiumEditor` e `FallbackPdfEditor`, que tenta o primeiro e, se ele lançar `PdfEditException`, o segundo.
+    O motor padrão é `EditableDocument.DefaultEditor` = PDFsharp e, como alternativa, PDFium. `PdfRenderer`
+    abre e renderiza com o PDFium;
   - `tests/Folio.Core.Tests`: testes xUnit do Core, inclusive a ida e volta com PDFs variados;
   - `tests/Folio.App.Tests`: testes xUnit do app (`PageViewModel`, `PageLayout`, zoom/rolagem e a atualização
     incremental do `MainViewModel`).
@@ -74,9 +74,9 @@ dotnet run --project src/Folio.App -- caminho\arquivo.pdf
   thread-safe, e abrir/fechar documentos em threads diferentes corrompia memória.
 - **O buffer do PDF precisa ficar fixo** enquanto o documento estiver aberto: é alocado com
   `GC.AllocateUninitializedArray(..., pinned: true)`. Não troque por `File.ReadAllBytes`.
-- **Dentro do evento `EditableDocument.Changed` não se edita de forma síncrona**: o documento está ocupado e
-  `Apply`/`RemovePages`/etc. lançam `InvalidOperationException` (antes travavam). Para encadear outra edição,
-  use as versões `...Async`.
+- **Dentro do evento `EditableDocument.Changed` não aguarde nem bloqueie outra edição**: o evento roda com
+  o semáforo de edição ainda ocupado. Para encadear outra edição a partir do tratador, apenas inicie o método
+  `...Async` sem aguardá-lo de forma síncrona (ele espera o evento terminar e roda em seguida).
 - **Renderizações em andamento e reindexação de páginas.** Uma renderização pede a página pelo **índice** vigente.
   Se uma edição reindexa a página enquanto há renderização em curso, a imagem que chegar seria de outra página:
   `PageViewModel.SetIndex` cancela e refaz qualquer renderização em andamento (a imagem antiga fica na tela até
@@ -115,7 +115,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 
 | Para… | Arquivos, nesta ordem | Testes |
 | --- | --- | --- |
-| Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`/`PdfOperations`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
+| Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `PdfSharpEditorTests`, `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
 | Salvar, Salvar como, confirmação ao fechar/trocar | `AtomicFileWriter`, `PdfSaveException`, `EditableDocument` → `MainViewModel` → `MainWindow.xaml.cs`, `UnsavedChangesDialog` | `DocumentSaveTests`, `MainViewModelSavingTests` |
 | Zoom, rolagem, páginas visíveis | `PageLayout` (cálculos: posições, página numa altura, ajuste à largura, âncora do zoom, páginas ativas), `MainViewModel` (só coordena) e `MainWindow.xaml.cs` (só o que é visual) | `PageLayoutTests`, `MainViewModelViewportTests` |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
@@ -123,7 +123,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
 
-As issues #42 e #43 vão encurtar a primeira linha; ao concluí-las, atualize esta tabela.
+A issue #42 ainda vai simplificar o `MainViewModel`; ao concluí-la, atualize esta tabela.
 
 ### Princípios
 
