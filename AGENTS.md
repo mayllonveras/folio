@@ -24,9 +24,13 @@ do macOS para PDF. Escopo inicial:
   - `src/Folio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
     zoom e a página atual; `PageViewModel` renderiza a imagem e a miniatura sob demanda;
     `PageImageRenderer` renderiza fora da thread da interface;
-  - `src/Folio.Core`: sem UI. `EditableDocument` (documento editável em memória), `PdfOperations`
-    (remover, inserir em branco, inserir de outro PDF) e `PdfRenderer` (abrir e renderizar com o PDFium);
-  - `tests/Folio.Core.Tests`: testes xUnit do Core.
+  - `src/Folio.Core`: sem UI. `EditableDocument` (documento editável em memória; só conhece o motor pela
+    interface `IPdfEditor`), com os motores `PdfSharpEditor` (usa `PdfOperations`), `PdfiumEditor` e
+    `FallbackPdfEditor`, que tenta o primeiro e, se ele lançar `PdfEditException`, o segundo. O motor padrão
+    é `EditableDocument.DefaultEditor` = PDFsharp e, como alternativa, PDFium. `PdfRenderer` abre e renderiza
+    com o PDFium;
+  - `tests/Folio.Core.Tests`: testes xUnit do Core, inclusive a ida e volta com PDFs variados;
+  - `tests/Folio.App.Tests`: testes xUnit do app (`PageViewModel` e a atualização incremental do `MainViewModel`).
 - Exibição de PDF: **PDFium chamado direto por `DllImport`** (`PdfiumNative.cs`). O pacote `Docnet.Core`
   é usado apenas para trazer o `pdfium.dll`. **Não use o `DocLib`/`IDocReader` do Docnet**: ao fechar um
   documento ele derrubava o processo com `AccessViolationException` em `FPDF_ExitFormFillEnvironment`
@@ -35,6 +39,12 @@ do macOS para PDF. Escopo inicial:
   o `pdfium.dll` do Docnet.Core 2.6.0 não exporta `FPDF_MovePages`). **Não atualize** para
   6.5.0 ou 7.x: a partir da 6.5.0 a licença é AGPL-3.0 e a biblioteca falha em tempo de
   execução com `PdfSharpLicenseException`.
+- **Por que há dois motores de edição.** Validado em 768 PDFs reais (2026-12-10): o PDFsharp não processou 2
+  (recurso que ele não implementa) e o PDFium não copiou páginas de 21 (outros arquivos: não são formulários, são
+  PDFs simples e antigos, sem fluxos de objetos; a causa não foi identificada), enquanto acrescentar e remover
+  páginas funcionou em todos no PDFium. Em sequência, os dois cobriram 100%. Os bytes dos fluxos de imagem JPEG saem idênticos nos dois. Não troque a ordem nem
+  remova o PDFium sem refazer essa validação. As falhas viram `PdfEditException` (mensagem em português);
+  argumentos inválidos continuam como `ArgumentException`/`InvalidOperationException`.
 - Evitar bibliotecas AGPL (ex.: iText) sem decisão explícita do usuário.
 
 ### Comandos
@@ -53,6 +63,23 @@ dotnet run --project src/Folio.App -- caminho\arquivo.pdf
   thread-safe, e abrir/fechar documentos em threads diferentes corrompia memória.
 - **O buffer do PDF precisa ficar fixo** enquanto o documento estiver aberto: é alocado com
   `GC.AllocateUninitializedArray(..., pinned: true)`. Não troque por `File.ReadAllBytes`.
+- **Dentro do evento `EditableDocument.Changed` não se edita de forma síncrona**: o documento está ocupado e
+  `Apply`/`RemovePages`/etc. lançam `InvalidOperationException` (antes travavam). Para encadear outra edição,
+  use as versões `...Async`.
+- **Renderizações em andamento e reindexação de páginas.** Uma renderização pede a página pelo **índice** vigente.
+  Se uma edição reindexa a página enquanto há renderização em curso, a imagem que chegar seria de outra página:
+  `PageViewModel.SetIndex` cancela e refaz qualquer renderização em andamento (a imagem antiga fica na tela até
+  lá). Ao criar operações novas que reindexam (girar, reordenar), mantenha essa regra e os testes de
+  `PageViewModelTests`.
+- **Validar o motor de edição com PDFs reais, e interpretar as diferenças com cuidado.** Compare a renderização
+  antes e depois de editar, mas uma diferença de pixels **não** prova que o arquivo foi alterado: em 14 de 766 PDFs
+  (digitalizações da Canon e "Microsoft Print To PDF") a imagem saía diferente nos dois motores, embora os bytes
+  dos JPEG fossem idênticos, e a versão regravada ficava até **mais** próxima de uma referência independente.
+  Antes de concluir "perda de fidelidade", compare os bytes dos fluxos e use uma referência independente.
+  Faça isso em memória, sem alterar nem versionar PDFs pessoais e sem imprimir nomes de arquivo.
+- **Se o app estiver aberto, a compilação falha ao copiar `Folio.Core.dll` para `src/Folio.App/bin`.** Não encerre
+  o app do usuário: compile os testes do app com `-o <pasta temporária>` (`dotnet build tests/Folio.App.Tests -o ...`,
+  depois `dotnet test <pasta>\Folio.App.Tests.dll`).
 - **O resumo do `dotnet test` engana quando o processo de testes cai.** Uma execução abortada ainda imprime
   "Aprovado: N". Procure por "anulada", "AccessViolation" ou "Fatal error" na saída completa antes de
   concluir que passou. Para provar estabilidade, rode a suíte várias vezes (ex.: 30) e conte as quedas.
