@@ -81,6 +81,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         DeleteSelectedAnnotationCommand = new RelayCommand(
             () => _ = DeleteSelectedAnnotationAsync(),
             () => HasSelectedAnnotation && !_isBusy);
+        InsertBlankPageCommand = new RelayCommand(
+            () => _ = InsertBlankPageAsync(before: false),
+            () => HasDocument && !_isBusy);
+        InsertBlankPageBeforeCommand = new RelayCommand(
+            () => _ = InsertBlankPageAsync(before: true),
+            () => HasDocument && !_isBusy);
         RemoveSelectedPagesCommand = new RelayCommand(
             () => _ = RemoveSelectedPagesAsync(),
             () => CanRemoveSelectedPages);
@@ -103,6 +109,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand TextToolCommand { get; }
     public ICommand EditSelectedAnnotationCommand { get; }
     public ICommand DeleteSelectedAnnotationCommand { get; }
+    public ICommand InsertBlankPageCommand { get; }
+    public ICommand InsertBlankPageBeforeCommand { get; }
     public ICommand RemoveSelectedPagesCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
@@ -430,6 +438,70 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             _isBusy = false;
             CommandManager.InvalidateRequerySuggested();
         }
+    }
+
+    /// <summary>
+    /// Insere uma página em branco com o tamanho da vizinha, depois da página selecionada
+    /// (ou da página atual se não houver seleção), seleciona a página nova e rola até ela.
+    /// Quando <paramref name="before"/> é verdadeiro, insere antes da página escolhida.
+    /// </summary>
+    public async Task<bool> InsertBlankPageAsync(bool before = false)
+    {
+        if (_document is null || _isBusy || _pages.Count == 0) return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            if (!await CommitActiveEditorCoreAsync())
+                return false;
+
+            var anchorIndex = FindAnchorPageIndex(preferLast: !before);
+            var atIndex = before ? anchorIndex : anchorIndex + 1;
+
+            await _document.InsertBlankPageAsync(atIndex);
+
+            if (atIndex >= 0 && atIndex < _pages.Count)
+            {
+                foreach (var page in _pages)
+                    page.IsSelected = false;
+                _pages[atIndex].IsSelected = true;
+                GoToPage(atIndex);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            var reason = ex is PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível inserir a página em branco.\n\n{reason}");
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private int FindAnchorPageIndex(bool preferLast)
+    {
+        if (preferLast)
+        {
+            for (var i = _pages.Count - 1; i >= 0; i--)
+            {
+                if (_pages[i].IsSelected) return i;
+            }
+        }
+        else
+        {
+            for (var i = 0; i < _pages.Count; i++)
+            {
+                if (_pages[i].IsSelected) return i;
+            }
+        }
+
+        return Math.Clamp(_currentPageIndex, 0, _pages.Count - 1);
     }
 
     // ---- IPageImageProvider ----

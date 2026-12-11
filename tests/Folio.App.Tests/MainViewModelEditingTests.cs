@@ -379,4 +379,111 @@ public sealed class MainViewModelEditingTests : IDisposable
         Assert.False(removed);
         Assert.Equal(3, vm.Pages.Count);
     }
+
+    // ---- inserir página em branco via ViewModel ----
+
+    [Fact]
+    public void InsertBlankPageCommands_AreDisabledWithoutDocument()
+    {
+        var emptyVm = new MainViewModel();
+        _viewModels.Add(emptyVm);
+
+        Assert.False(emptyVm.InsertBlankPageCommand.CanExecute(null));
+        Assert.False(emptyVm.InsertBlankPageBeforeCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task InsertBlankPage_WithoutSelection_InsertsAfterCurrentPageAndScrollsToIt()
+    {
+        var (vm, _) = Open(3, withViewport: true);
+        vm.GoToPage(1);
+        double? lastVerticalScroll = null;
+        vm.ScrollToOffsetRequested += (vertical, _) => lastVerticalScroll = vertical;
+
+        var inserted = await vm.InsertBlankPageAsync();
+
+        Assert.True(inserted);
+        Assert.Equal(4, vm.Pages.Count);
+        Assert.Equal(new[] { 100d, 110d, 110d, 120d }, Widths(vm));
+        Assert.Equal(2, vm.CurrentPageIndex);
+        Assert.True(vm.Pages[2].IsSelected);
+        Assert.Equal(1, vm.SelectedPageCount);
+        Assert.Equal(vm.Pages[2].Top - PageLayout.PageGap, lastVerticalScroll!.Value, 3);
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
+    public async Task InsertBlankPage_WithSelection_InsertsAfterLastSelectedAndMovesSelection()
+    {
+        var (vm, _) = Open(4);
+        vm.Pages[1].IsSelected = true;
+        vm.Pages[2].IsSelected = true;
+
+        var inserted = await vm.InsertBlankPageAsync();
+
+        Assert.True(inserted);
+        Assert.Equal(5, vm.Pages.Count);
+        Assert.Equal(new[] { 100d, 110d, 120d, 120d, 130d }, Widths(vm));
+        Assert.Equal(3, vm.CurrentPageIndex);
+        Assert.True(vm.Pages[3].IsSelected);
+        Assert.Equal(1, vm.SelectedPageCount);
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
+    public async Task InsertBlankPage_AtLastPage_AppendsAtEnd()
+    {
+        var (vm, _) = Open(3);
+        vm.GoToPage(2);
+
+        var inserted = await vm.InsertBlankPageAsync();
+
+        Assert.True(inserted);
+        Assert.Equal(4, vm.Pages.Count);
+        Assert.Equal(new[] { 100d, 110d, 120d, 120d }, Widths(vm));
+        Assert.Equal(3, vm.CurrentPageIndex);
+        Assert.True(vm.Pages[3].IsSelected);
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
+    public async Task InsertBlankPageBefore_OnFirstPage_InsertsAtIndexZero()
+    {
+        var (vm, _) = Open(3);
+        vm.GoToPage(0);
+
+        var inserted = await vm.InsertBlankPageAsync(before: true);
+
+        Assert.True(inserted);
+        Assert.Equal(4, vm.Pages.Count);
+        Assert.Equal(new[] { 100d, 100d, 110d, 120d }, Widths(vm));
+        Assert.Equal(0, vm.CurrentPageIndex);
+        Assert.True(vm.Pages[0].IsSelected);
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
+    public async Task InsertBlankPage_UndoRemovesInsertedPageAndRedoRestoresIt()
+    {
+        var (vm, _) = Open(3);
+        var before = vm.Pages.ToArray();
+        vm.GoToPage(1);
+
+        Assert.True(await vm.InsertBlankPageAsync());
+        Assert.Equal(4, vm.Pages.Count);
+        Assert.True(vm.CanUndo);
+        Assert.True(vm.HasUnsavedChanges);
+
+        Assert.True(await vm.UndoAsync());
+        Assert.Equal(3, vm.Pages.Count);
+        Assert.Same(before[0], vm.Pages[0]);
+        Assert.Same(before[1], vm.Pages[1]);
+        Assert.Same(before[2], vm.Pages[2]);
+        Assert.False(vm.HasUnsavedChanges);
+        Assert.True(vm.CanRedo);
+
+        Assert.True(await vm.RedoAsync());
+        Assert.Equal(4, vm.Pages.Count);
+        Assert.Equal(new[] { 100d, 110d, 110d, 120d }, Widths(vm));
+    }
 }

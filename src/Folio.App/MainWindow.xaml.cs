@@ -48,6 +48,7 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.RedoCommand, Key.Z, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.RedoCommand, Key.Y);
         AddKeyBinding(_viewModel.ToggleAnnotationModeCommand, Key.A, ModifierKeys.Control | ModifierKeys.Shift);
+        AddKeyBinding(_viewModel.InsertBlankPageCommand, Key.B, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.OemPlus);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.Add);
         AddKeyBinding(_viewModel.ZoomOutCommand, Key.OemMinus);
