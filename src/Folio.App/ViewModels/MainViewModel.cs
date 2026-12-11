@@ -1704,6 +1704,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _skipNextCurrentPageUpdate = false; // acabamos de rolar a pedido do usuário: mantém a página escolhida
         else
             UpdateCurrentPageFromScroll(tab);
+
+        SyncAreaSelectionViewport(tab);
     }
 
     private void SyncVisiblePages(DocumentTabViewModel tab, bool force)
@@ -1782,7 +1784,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         if (tab.AreaSelection is { } current && current.PageIndex == pageIndex)
         {
-            current.UpdateBounds(left, top, width, height, page.HeightPoints, isDragging);
+            current.UpdateBounds(left, top, width, height, page.WidthPoints, page.HeightPoints, isDragging);
+            current.UpdateViewport(tab.ScrollOffset, _viewportHeight, page.Top);
             return;
         }
 
@@ -1790,13 +1793,66 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             tab.Pages[previous.PageIndex].AreaSelection = null;
 
         var selection = new PageAreaSelectionViewModel(
-            pageIndex, left, top, width, height, page.HeightPoints, tab.Zoom, isDragging);
+            pageIndex,
+            left,
+            top,
+            width,
+            height,
+            page.WidthPoints,
+            page.HeightPoints,
+            tab.Zoom,
+            tab.ScrollOffset,
+            _viewportHeight,
+            page.Top,
+            isDragging);
         tab.AreaSelection = selection;
         page.AreaSelection = selection;
 
         Raise(nameof(AreaSelection));
         Raise(nameof(HasAreaSelection));
         CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Devolve o canto oposto (âncora fixa durante o redimensionamento) em pontos do PDF.</summary>
+    public static (double X, double Y) GetOppositeCorner(PageAreaSelectionViewModel selection, AreaResizeCorner corner)
+        => corner switch
+        {
+            AreaResizeCorner.TopLeft => (selection.Left + selection.Width, selection.Top + selection.Height),
+            AreaResizeCorner.TopRight => (selection.Left, selection.Top + selection.Height),
+            AreaResizeCorner.BottomLeft => (selection.Left + selection.Width, selection.Top),
+            AreaResizeCorner.BottomRight => (selection.Left, selection.Top),
+            _ => throw new ArgumentOutOfRangeException(nameof(corner)),
+        };
+
+    /// <summary>Redimensiona a seleção de área mantendo o canto oposto fixo.</summary>
+    public void ResizeAreaSelection(
+        int pageIndex,
+        double anchorXPoints,
+        double anchorYPoints,
+        double currentXPoints,
+        double currentYPoints,
+        bool isDragging = true)
+    {
+        if (_activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
+
+        var page = tab.Pages[pageIndex];
+        var anchorX = Math.Clamp(anchorXPoints, 0, page.WidthPoints);
+        var anchorY = Math.Clamp(anchorYPoints, 0, page.HeightPoints);
+        var currentX = Math.Clamp(currentXPoints, 0, page.WidthPoints);
+        var currentY = Math.Clamp(currentYPoints, 0, page.HeightPoints);
+
+        var left = Math.Min(anchorX, currentX);
+        var top = Math.Min(anchorY, currentY);
+        var width = Math.Abs(currentX - anchorX);
+        var height = Math.Abs(currentY - anchorY);
+
+        UpdateAreaSelection(pageIndex, left, top, width, height, isDragging);
+    }
+
+    private void SyncAreaSelectionViewport(DocumentTabViewModel tab)
+    {
+        if (tab.AreaSelection is { } area && area.PageIndex >= 0 && area.PageIndex < tab.Pages.Count)
+            area.UpdateViewport(tab.ScrollOffset, _viewportHeight, tab.Pages[area.PageIndex].Top);
     }
 
     /// <summary>Conclui o arrasto da seleção de área, descartando cliques acidentais muito pequenos.</summary>
@@ -1906,6 +1962,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         tab.ScrollOffset = keepAnchor ? tab.Layout.ScrollOffsetForAnchor(anchor, _viewportHeight) : 0;
 
+        SyncAreaSelectionViewport(tab);
         SyncVisiblePages(tab, force: false);
         ScrollToOffsetRequested?.Invoke(tab.ScrollOffset, CenteredHorizontalOffset(tab));
     }

@@ -797,6 +797,58 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private void AreaResizeHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag } element
+            || !Enum.TryParse<AreaResizeCorner>(tag, out var corner)
+            || _viewModel.AreaSelection is not { } selection)
+            return;
+
+        var (anchorX, anchorY) = MainViewModel.GetOppositeCorner(selection, corner);
+        _areaSelectionPageIndex = selection.PageIndex;
+        _areaDragStartPoints = new Point(anchorX, anchorY);
+        element.CaptureMouse();
+        PageScroller.Focus();
+        e.Handled = true;
+    }
+
+    private void AreaResizeHandle_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsMouseCaptured)
+            return;
+        if (_areaSelectionPageIndex < 0 || _areaSelectionPageIndex >= _viewModel.Pages.Count)
+            return;
+        if (VisualTreeHelper.GetParent(element) is not Canvas canvas)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        var page = _viewModel.Pages[_areaSelectionPageIndex];
+        var pos = e.GetPosition(canvas);
+        var currentX = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
+        var currentY = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
+
+        _viewModel.ResizeAreaSelection(
+            _areaSelectionPageIndex,
+            _areaDragStartPoints.X,
+            _areaDragStartPoints.Y,
+            currentX,
+            currentY,
+            isDragging: true);
+    }
+
+    private void AreaResizeHandle_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsMouseCaptured)
+            return;
+
+        element.ReleaseMouseCapture();
+        _areaSelectionPageIndex = -1;
+        _viewModel.FinishAreaSelection();
+        e.Handled = true;
+    }
+
     private void OnScrollToOffsetRequested(double verticalOffset, double? horizontalOffset)
     {
         // Adiado para depois do layout: o tamanho do conteúdo só é atualizado ao fim da passagem de layout atual.

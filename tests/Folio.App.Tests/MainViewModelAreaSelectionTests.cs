@@ -116,4 +116,58 @@ public sealed class MainViewModelAreaSelectionTests : IDisposable
         Assert.InRange(copied.PixelHeight, expectedHeight - 1, expectedHeight + 1);
         Assert.False(string.IsNullOrWhiteSpace(status));
     }
+
+    [Fact]
+    public async Task ResizeAreaSelection_AdjustsFromAnyCornerAndKeepsOppositeCornerFixed()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (300, 400)));
+        vm.SetZoom(1.0, keepAnchor: false);
+        vm.IsAreaSelectionMode = true;
+
+        vm.UpdateAreaSelection(0, 50, 60, 100, 80, isDragging: false);
+        var (anchorX, anchorY) = MainViewModel.GetOppositeCorner(vm.AreaSelection!, AreaResizeCorner.TopLeft);
+        Assert.Equal(150, anchorX);
+        Assert.Equal(140, anchorY);
+
+        vm.ResizeAreaSelection(0, anchorX, anchorY, 20, 30, isDragging: true);
+        Assert.Equal(20, vm.AreaSelection!.Left);
+        Assert.Equal(30, vm.AreaSelection.Top);
+        Assert.Equal(130, vm.AreaSelection.Width);
+        Assert.Equal(110, vm.AreaSelection.Height);
+
+        // Arrastar o canto além do canto oposto inverte a seleção sem quebrar.
+        vm.ResizeAreaSelection(0, anchorX, anchorY, 200, 180, isDragging: false);
+        Assert.Equal(150, vm.AreaSelection.Left);
+        Assert.Equal(140, vm.AreaSelection.Top);
+        Assert.Equal(50, vm.AreaSelection.Width);
+        Assert.Equal(40, vm.AreaSelection.Height);
+    }
+
+    [Fact]
+    public async Task ActionBar_MovesAboveOrToSideWhenNearBottomOfApplicationViewport()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (400, 600)));
+        vm.SetZoom(1.0, keepAnchor: false);
+        // Viewport de 300 DIPs de altura: página tem 800 DIPs (600 pt * 96/72), então há muita página abaixo da janela.
+        vm.SetViewport(0, 600, 300);
+        vm.IsAreaSelectionMode = true;
+
+        // Seleção perto da base da janela (y = 180..210 pt => 240..280 DIPs; base da janela = 300 DIPs):
+        // não cabe abaixo (280 + 6 + 32 = 318 > 296), então deve ir para cima da seleção.
+        vm.UpdateAreaSelection(0, 20, 180, 60, 30, isDragging: false);
+        var selection = vm.AreaSelection!;
+        Assert.True(selection.ActionBarTop < selection.DisplayTop);
+
+        // Quando o usuário rola para baixo, passa a caber abaixo da seleção.
+        vm.SetViewport(100, 600, 300);
+        Assert.True(selection.ActionBarTop > selection.DisplayTop + selection.DisplayHeight);
+
+        // Seleção que ocupa quase toda a altura visível (y = 85..285 DIPs numa janela de 100..400 DIPs):
+        // não cabe nem abaixo nem acima, então vai para a lateral direita.
+        vm.SetViewport(100, 600, 240);
+        vm.UpdateAreaSelection(0, 20, 75, 60, 170, isDragging: false);
+        Assert.True(selection.ActionBarLeft > selection.DisplayLeft + selection.DisplayWidth);
+    }
 }
