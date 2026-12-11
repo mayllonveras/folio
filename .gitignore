@@ -11,6 +11,7 @@ obj/
 x64/
 x86/
 publish/
+publish.novo/
 *.nupkg
 TestResults/
 *.log

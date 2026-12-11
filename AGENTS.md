@@ -68,6 +68,10 @@ dotnet test Folio.sln
 dotnet run --project src/Folio.App -- caminho\arquivo.pdf
 ```
 
+Para gerar o executável autocontido da `main` (arquivo único em `publish\Folio.exe`): `publicar.ps1` na raiz
+(ou duplo clique em `publicar.cmd`); `-Local` compila a cópia de trabalho. O projeto gera `Folio.App.exe` e o
+script o renomeia. O `abrir-folio.bat` só atualiza, compila em Release e abre o app.
+
 ### Armadilhas conhecidas
 
 - **PDFium só na thread dedicada.** Toda chamada nativa passa por `PdfiumThread.Run(...)`. O PDFium não é
