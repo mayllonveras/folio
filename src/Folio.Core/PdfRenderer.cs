@@ -5,6 +5,16 @@ namespace Folio.Core;
 /// <summary>Tamanho de uma página em pontos (1 ponto = 1/72 de polegada), já considerando a rotação.</summary>
 public readonly record struct PdfPageSize(double Width, double Height);
 
+/// <summary>Retângulo em coordenadas visuais da página (pontos com origem no canto superior esquerdo, y cresce para baixo).</summary>
+public readonly record struct VisualRect(double Left, double Top, double Right, double Bottom)
+{
+    public double Width => Right - Left;
+    public double Height => Bottom - Top;
+}
+
+/// <summary>Resultado da seleção de texto entre dois pontos visuais da página.</summary>
+public sealed record PageTextSelection(bool HasTextLayer, IReadOnlyList<VisualRect> Rects, string Text);
+
 /// <summary>Página renderizada: pixels BGRA (4 bytes por pixel, linhas sem preenchimento extra).</summary>
 public sealed record RenderedPage(int PixelWidth, int PixelHeight, byte[] Bgra)
 {
@@ -227,6 +237,120 @@ public sealed class PdfRenderer : IDisposable
         var bottom = Math.Clamp((int)Math.Ceiling(clampedBottom * scaleY), y + 1, full.PixelHeight);
 
         return full.Crop(x, y, right - x, bottom - y);
+    }
+
+    /// <summary>
+    /// Seleciona o texto entre dois pontos em coordenadas visuais da página (pontos a partir do canto superior esquerdo)
+    /// e devolve os retângulos por linha e o texto extraído.
+    /// </summary>
+    public PageTextSelection SelectText(
+        int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        if (pageIndex < 0 || pageIndex >= PageCount)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {PageCount - 1}).");
+
+        const double CoordScale = 100.0;
+        var size = PageSizes[pageIndex];
+        var scaledW = Math.Max(1, (int)Math.Round(size.Width * CoordScale));
+        var scaledH = Math.Max(1, (int)Math.Round(size.Height * CoordScale));
+
+        return PdfiumThread.Run(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            var page = PdfiumNative.FPDF_LoadPage(_document, pageIndex);
+            if (page == IntPtr.Zero)
+                return new PageTextSelection(false, Array.Empty<VisualRect>(), string.Empty);
+
+            try
+            {
+                var textPage = PdfiumNative.FPDFText_LoadPage(page);
+                if (textPage == IntPtr.Zero)
+                    return new PageTextSelection(false, Array.Empty<VisualRect>(), string.Empty);
+
+                try
+                {
+                    if (PdfiumNative.FPDFText_CountChars(textPage) <= 0)
+                        return new PageTextSelection(false, Array.Empty<VisualRect>(), string.Empty);
+
+                    PdfiumNative.FPDF_DeviceToPage(
+                        page, 0, 0, scaledW, scaledH, 0,
+                        (int)Math.Round(startX * CoordScale), (int)Math.Round(startY * CoordScale),
+                        out var pStartX, out var pStartY);
+                    PdfiumNative.FPDF_DeviceToPage(
+                        page, 0, 0, scaledW, scaledH, 0,
+                        (int)Math.Round(endX * CoordScale), (int)Math.Round(endY * CoordScale),
+                        out var pEndX, out var pEndY);
+
+                    var startIdx = FindCharIndex(textPage, pStartX, pStartY);
+                    var endIdx = FindCharIndex(textPage, pEndX, pEndY);
+                    if (startIdx < 0 || endIdx < 0)
+                        return new PageTextSelection(true, Array.Empty<VisualRect>(), string.Empty);
+
+                    var first = Math.Min(startIdx, endIdx);
+                    var count = Math.Abs(endIdx - startIdx) + 1;
+
+                    var rectCount = PdfiumNative.FPDFText_CountRects(textPage, first, count);
+                    var rects = new List<VisualRect>(Math.Max(0, rectCount));
+                    for (var i = 0; i < rectCount; i++)
+                    {
+                        if (PdfiumNative.FPDFText_GetRect(textPage, i, out var l, out var t, out var r, out var b) == 0)
+                            continue;
+
+                        PdfiumNative.FPDF_PageToDevice(page, 0, 0, scaledW, scaledH, 0, l, t, out var dx1, out var dy1);
+                        PdfiumNative.FPDF_PageToDevice(page, 0, 0, scaledW, scaledH, 0, r, b, out var dx2, out var dy2);
+
+                        var vLeft = Math.Min(dx1, dx2) / CoordScale;
+                        var vRight = Math.Max(dx1, dx2) / CoordScale;
+                        var vTop = Math.Min(dy1, dy2) / CoordScale;
+                        var vBottom = Math.Max(dy1, dy2) / CoordScale;
+
+                        if (vRight > vLeft && vBottom > vTop)
+                            rects.Add(new VisualRect(vLeft, vTop, vRight, vBottom));
+                    }
+
+                    var text = ExtractText(textPage, first, count);
+                    return new PageTextSelection(true, rects, text);
+                }
+                finally
+                {
+                    PdfiumNative.FPDFText_ClosePage(textPage);
+                }
+            }
+            finally
+            {
+                PdfiumNative.FPDF_ClosePage(page);
+            }
+        });
+    }
+
+    private static int FindCharIndex(IntPtr textPage, double pageX, double pageY)
+    {
+        var idx = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pageX, pageY, 6, 6);
+        if (idx >= 0) return idx;
+        return PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pageX, pageY, 18, 12);
+    }
+
+    private static unsafe string ExtractText(IntPtr textPage, int first, int count)
+    {
+        if (count <= 0) return string.Empty;
+        var buffer = new ushort[count + 1];
+        int written;
+        fixed (ushort* ptr = buffer)
+        {
+            written = PdfiumNative.FPDFText_GetText(textPage, first, count, ptr);
+        }
+
+        if (written <= 1) return string.Empty;
+        var chars = new char[written - 1];
+        for (var i = 0; i < chars.Length; i++)
+            chars[i] = (char)buffer[i];
+
+        return new string(chars)
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Trim();
     }
 
     public void Dispose()

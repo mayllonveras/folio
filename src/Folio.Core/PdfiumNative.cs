@@ -103,4 +103,35 @@ internal static class PdfiumNative
         public delegate* unmanaged[Cdecl]<FileWrite*, void*, uint, int> WriteBlock;
         public IntPtr Context;
     }
+
+    // ---- Texto e conversão de coordenadas ----
+
+    [DllImport(Library)]
+    public static extern int FPDF_DeviceToPage(
+        IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate,
+        int deviceX, int deviceY, out double pageX, out double pageY);
+
+    [DllImport(Library)]
+    public static extern int FPDF_PageToDevice(
+        IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate,
+        double pageX, double pageY, out int deviceX, out int deviceY);
+
+    [DllImport(Library)] public static extern IntPtr FPDFText_LoadPage(IntPtr page);
+    [DllImport(Library)] public static extern void FPDFText_ClosePage(IntPtr textPage);
+    [DllImport(Library)] public static extern int FPDFText_CountChars(IntPtr textPage);
+
+    [DllImport(Library)]
+    public static extern int FPDFText_GetCharIndexAtPos(
+        IntPtr textPage, double x, double y, double xTolerance, double yTolerance);
+
+    [DllImport(Library)]
+    public static extern int FPDFText_CountRects(IntPtr textPage, int startIndex, int count);
+
+    [DllImport(Library)]
+    public static extern int FPDFText_GetRect(
+        IntPtr textPage, int rectIndex, out double left, out double top, out double right, out double bottom);
+
+    [DllImport(Library)]
+    public static extern unsafe int FPDFText_GetText(
+        IntPtr textPage, int startIndex, int count, ushort* result);
 }

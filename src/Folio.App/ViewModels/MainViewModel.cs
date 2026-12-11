@@ -56,6 +56,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _updatingCurrentFromScroll;
     private bool _skipNextCurrentPageUpdate;
     private bool _showSidebar = true;
+    private bool _isAnnotationsSidebarOpen;
     private bool _isBusy;
     private bool _isAnnotationMode;
     private bool _isAreaSelectionMode;
@@ -77,6 +78,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AvailableColors = new[]
         {
             new AnnotationColorOption("Preto", PdfColor.Black) { IsSelected = true },
+            new AnnotationColorOption("Amarelo", PdfColor.HighlightYellow),
             new AnnotationColorOption("Azul", new PdfColor(29, 78, 216)),
             new AnnotationColorOption("Vermelho", new PdfColor(220, 38, 38)),
             new AnnotationColorOption("Verde", new PdfColor(21, 128, 61)),
@@ -105,17 +107,26 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         UndoCommand = new RelayCommand(() => _ = UndoAsync(), () => CanUndo && !_isBusy);
         RedoCommand = new RelayCommand(() => _ = RedoAsync(), () => CanRedo && !_isBusy);
         ToggleAnnotationModeCommand = new RelayCommand(() => IsAnnotationMode = !IsAnnotationMode, () => HasDocument);
+        ToggleAnnotationsSidebarCommand = new RelayCommand(
+            () => IsAnnotationsSidebarOpen = !IsAnnotationsSidebarOpen, () => HasDocument);
         ToggleAreaSelectionModeCommand = new RelayCommand(() => IsAreaSelectionMode = !IsAreaSelectionMode, () => HasDocument);
         CopySelectedAreaCommand = new RelayCommand(() => _ = CopySelectedAreaAsync(), () => HasAreaSelection && !_isBusy);
         ClearAreaSelectionCommand = new RelayCommand(ClearAreaSelection, () => HasAreaSelection);
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
+        HighlightToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Highlight, () => IsAnnotationBarShown);
         EditSelectedAnnotationCommand = new RelayCommand(
             () => { if (SelectedAnnotation is not null) BeginEditAnnotation(SelectedAnnotation); },
             () => HasSelectedAnnotation && !_isBusy);
         DeleteSelectedAnnotationCommand = new RelayCommand(
             () => _ = DeleteSelectedAnnotationAsync(),
-            () => HasSelectedAnnotation && !_isBusy);
+            () => (HasSelectedAnnotation || HasSelectedHighlight) && !_isBusy);
+        NavigateToAnnotationCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) NavigateToAnnotation(item); },
+            item => item is not null && HasDocument);
+        DeleteAnnotationItemCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) _ = DeleteAnnotationItemAsync(item); },
+            item => item is not null && HasDocument && !_isBusy);
         InsertBlankPageCommand = new RelayCommand(
             () => _ = InsertBlankPageAsync(before: false),
             () => HasDocument && !_isBusy);
@@ -166,13 +177,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand UndoCommand { get; }
     public ICommand RedoCommand { get; }
     public ICommand ToggleAnnotationModeCommand { get; }
+    public ICommand ToggleAnnotationsSidebarCommand { get; }
     public ICommand ToggleAreaSelectionModeCommand { get; }
     public ICommand CopySelectedAreaCommand { get; }
     public ICommand ClearAreaSelectionCommand { get; }
     public ICommand SelectToolCommand { get; }
     public ICommand TextToolCommand { get; }
+    public ICommand HighlightToolCommand { get; }
     public ICommand EditSelectedAnnotationCommand { get; }
     public ICommand DeleteSelectedAnnotationCommand { get; }
+    public ICommand NavigateToAnnotationCommand { get; }
+    public ICommand DeleteAnnotationItemCommand { get; }
     public ICommand InsertBlankPageCommand { get; }
     public ICommand InsertBlankPageBeforeCommand { get; }
     public ICommand InsertPagesFromFileCommand { get; }
@@ -302,6 +317,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 _ = CommitActiveEditorAsync();
                 SelectAnnotation(null);
+                SelectHighlight(null);
             }
 
             CommandManager.InvalidateRequerySuggested();
@@ -343,8 +359,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (!Set(ref _selectedTool, value)) return;
+            if (value == AnnotationTool.Highlight && _annotationColor == PdfColor.Black && _activeTab?.SelectedHighlight is null)
+                AnnotationColor = PdfColor.HighlightYellow;
+            else if (value == AnnotationTool.Text && _annotationColor == PdfColor.HighlightYellow && _activeTab?.SelectedAnnotation is null)
+                AnnotationColor = PdfColor.Black;
+
             Raise(nameof(IsSelectTool));
             Raise(nameof(IsTextTool));
+            Raise(nameof(IsHighlightTool));
             Raise(nameof(PageOverlayCursor));
             Raise(nameof(AnnotationHint));
         }
@@ -362,7 +384,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { if (value) SelectedTool = AnnotationTool.Text; }
     }
 
-    public Cursor PageOverlayCursor => _isAnnotationMode && _selectedTool == AnnotationTool.Text
+    public bool IsHighlightTool
+    {
+        get => _selectedTool == AnnotationTool.Highlight;
+        set { if (value) SelectedTool = AnnotationTool.Highlight; }
+    }
+
+    public Cursor PageOverlayCursor => _isAnnotationMode && _selectedTool is AnnotationTool.Text or AnnotationTool.Highlight
         ? Cursors.IBeam
         : Cursors.Arrow;
 
@@ -398,6 +426,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public bool HasSelectedAnnotation => _activeTab?.SelectedAnnotation is not null;
 
+    public HighlightAnnotationViewModel? SelectedHighlight => _activeTab?.SelectedHighlight;
+
+    public bool HasSelectedHighlight => _activeTab?.SelectedHighlight is not null;
+
     public ActiveTextEditorViewModel? ActiveEditor => _activeTab?.ActiveEditor;
 
     public bool HasActiveEditor => _activeTab?.ActiveEditor is not null;
@@ -410,9 +442,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 return "Ctrl+Enter confirma · Esc cancela · Clique fora para aplicar";
             if (_activeTab?.SelectedAnnotation is not null)
                 return "Arraste para mover · Borda direita redimensiona · Duplo clique edita · Delete remove";
-            return _selectedTool == AnnotationTool.Text
-                ? "Clique na página para escrever · Clique num texto para selecionar"
-                : "Clique num texto para selecionar ou mover";
+            if (_activeTab?.SelectedHighlight is not null)
+                return "Clique numa cor para alterar o destaque · Delete remove";
+            return _selectedTool switch
+            {
+                AnnotationTool.Text => "Clique na página para escrever · Clique num texto para selecionar",
+                AnnotationTool.Highlight => "Arraste sobre o texto para destacar com marca-texto",
+                _ => "Clique numa marcação para selecionar, mover ou excluir",
+            };
         }
     }
 
@@ -433,6 +470,31 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool IsSidebarShown => _showSidebar && HasDocument;
+
+    public bool IsAnnotationsSidebarOpen
+    {
+        get => _isAnnotationsSidebarOpen;
+        set
+        {
+            if (!Set(ref _isAnnotationsSidebarOpen, value)) return;
+            Raise(nameof(IsAnnotationsSidebarShown));
+            if (value && _activeTab is { AnnotationsLoaded: false } tab)
+                ReloadAllAnnotations(tab);
+        }
+    }
+
+    public bool IsAnnotationsSidebarShown => _isAnnotationsSidebarOpen && HasDocument;
+
+    private static readonly ObservableCollection<AnnotationListItemViewModel> EmptyDocumentAnnotations = new();
+
+    public ObservableCollection<AnnotationListItemViewModel> DocumentAnnotations
+        => _activeTab?.DocumentAnnotations ?? EmptyDocumentAnnotations;
+
+    public bool HasDocumentAnnotations => DocumentAnnotations.Count > 0;
+
+    public string AnnotationsSummary => DocumentAnnotations.Count == 1
+        ? "1 marcação"
+        : $"{DocumentAnnotations.Count} marcações";
 
     /// <summary>Índice (a partir de zero) da página em foco. Escrever aqui rola até a página.</summary>
     public int CurrentPageIndex
@@ -1136,6 +1198,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void SelectAnnotation(DocumentTabViewModel tab, TextAnnotationViewModel? annotation)
     {
+        if (annotation is not null && tab.SelectedHighlight is not null)
+            SelectHighlight(tab, null);
+
         if (ReferenceEquals(tab.SelectedAnnotation, annotation)) return;
 
         if (tab.SelectedAnnotation is not null)
@@ -1152,6 +1217,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 SyncStyleFrom(tab.SelectedAnnotation.Color, tab.SelectedAnnotation.FontSize);
         }
 
+        SyncSidebarSelection(tab);
+
         if (ReferenceEquals(tab, _activeTab))
         {
             Raise(nameof(SelectedAnnotation));
@@ -1161,7 +1228,43 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Altera a cor ativa; se houver editor aberto ou anotação selecionada, aplica imediatamente.</summary>
+    /// <summary>Seleciona um destaque (ou limpa a seleção quando <c>null</c>) e sincroniza a cor na barra.</summary>
+    public void SelectHighlight(HighlightAnnotationViewModel? highlight)
+    {
+        if (_activeTab is not { } tab) return;
+        SelectHighlight(tab, highlight);
+    }
+
+    private void SelectHighlight(DocumentTabViewModel tab, HighlightAnnotationViewModel? highlight)
+    {
+        if (highlight is not null && tab.SelectedAnnotation is not null)
+            SelectAnnotation(tab, null);
+
+        if (ReferenceEquals(tab.SelectedHighlight, highlight)) return;
+
+        if (tab.SelectedHighlight is not null)
+            tab.SelectedHighlight.IsSelected = false;
+
+        tab.SelectedHighlight = highlight;
+        if (tab.SelectedHighlight is not null)
+        {
+            tab.SelectedHighlight.IsSelected = true;
+            if (ReferenceEquals(tab, _activeTab))
+                AnnotationColor = tab.SelectedHighlight.Color;
+        }
+
+        SyncSidebarSelection(tab);
+
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(SelectedHighlight));
+            Raise(nameof(HasSelectedHighlight));
+            Raise(nameof(AnnotationHint));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Altera a cor ativa; se houver editor aberto, texto ou destaque selecionado, aplica imediatamente.</summary>
     public async Task SetAnnotationColorAsync(PdfColor color)
     {
         AnnotationColor = color;
@@ -1172,7 +1275,112 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         if (_activeTab?.SelectedAnnotation is not null)
+        {
             await ApplyStyleToSelectedAnnotationAsync();
+            return;
+        }
+
+        if (_activeTab?.SelectedHighlight is not null)
+            await ApplyColorToSelectedHighlightAsync(color);
+    }
+
+    /// <summary>Atualiza a pré-visualização do marca-texto enquanto o usuário arrasta sobre o texto da página.</summary>
+    public void PreviewHighlightDrag(int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        if (_activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
+
+        var (rects, _) = ResolveHighlightDrag(tab, pageIndex, startX, startY, endX, endY);
+        tab.Pages[pageIndex].SetHighlightPreview(rects, _annotationColor);
+    }
+
+    public void ClearHighlightPreview(int pageIndex)
+    {
+        if (_activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
+        tab.Pages[pageIndex].ClearHighlightPreview();
+    }
+
+    /// <summary>Grava o destaque no PDF ao soltar o mouse após arrastar com o marca-texto.</summary>
+    public async Task<bool> CommitHighlightDragAsync(int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        if (_activeTab is not { } tab || _isBusy || pageIndex < 0 || pageIndex >= tab.Pages.Count)
+            return false;
+
+        tab.Pages[pageIndex].ClearHighlightPreview();
+
+        var (rects, text) = ResolveHighlightDrag(tab, pageIndex, startX, startY, endX, endY);
+        if (rects.Count == 0)
+            return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var (_, created) = await tab.Document.AddHighlightAsync(pageIndex, rects, _annotationColor, text);
+            RefreshPageAnnotations(tab, pageIndex, selectId: created.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            RefreshPageAnnotations(tab, pageIndex, selectId: null);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private static (IReadOnlyList<VisualRect> Rects, string Text) ResolveHighlightDrag(
+        DocumentTabViewModel tab, int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        var selection = tab.Document.SelectText(pageIndex, startX, startY, endX, endY);
+        if (selection.HasTextLayer)
+            return (selection.Rects, selection.Text);
+
+        // PDF digitalizado (sem camada de texto): permite destaque retangular livre ao arrastar.
+        var page = tab.Pages[pageIndex];
+        var minX = Math.Clamp(Math.Min(startX, endX), 0, page.WidthPoints);
+        var maxX = Math.Clamp(Math.Max(startX, endX), 0, page.WidthPoints);
+        var minY = Math.Clamp(Math.Min(startY, endY), 0, page.HeightPoints);
+        var maxY = Math.Clamp(Math.Max(startY, endY), 0, page.HeightPoints);
+        if (maxX - minX < 6)
+            return (Array.Empty<VisualRect>(), string.Empty);
+
+        if (maxY - minY < 12)
+        {
+            var centerY = (minY + maxY) * 0.5;
+            minY = Math.Max(0, centerY - 6);
+            maxY = Math.Min(page.HeightPoints, minY + 12);
+        }
+
+        return (new[] { new VisualRect(minX, minY, maxX, maxY) }, string.Empty);
+    }
+
+    private async Task ApplyColorToSelectedHighlightAsync(PdfColor color)
+    {
+        if (_activeTab is not { } tab || tab.SelectedHighlight is null || _isBusy) return;
+
+        var target = tab.SelectedHighlight;
+        if (target.Color == color) return;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await tab.Document.UpdateHighlightColorAsync(target.PageIndex, target.Id, color);
+            RefreshPageAnnotations(tab, target.PageIndex, selectId: target.Id);
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
     }
 
     /// <summary>Grava no PDF a nova posição ou largura após arrastar ou redimensionar uma caixa de texto.</summary>
@@ -1212,28 +1420,105 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Remove do PDF a anotação de texto atualmente selecionada.</summary>
+    /// <summary>Remove do PDF a anotação (texto ou destaque) atualmente selecionada.</summary>
     public async Task<bool> DeleteSelectedAnnotationAsync()
     {
-        if (_activeTab is not { } tab || tab.SelectedAnnotation is null || _isBusy) return false;
+        if (_activeTab is not { } tab || _isBusy) return false;
 
-        var target = tab.SelectedAnnotation;
-        var pageIndex = target.PageIndex;
-        CloseActiveEditorUi(tab);
-        SelectAnnotation(tab, null);
+        int pageIndex;
+        string targetId;
+        if (tab.SelectedAnnotation is { } textTarget)
+        {
+            pageIndex = textTarget.PageIndex;
+            targetId = textTarget.Id;
+            CloseActiveEditorUi(tab);
+            SelectAnnotation(tab, null);
+        }
+        else if (tab.SelectedHighlight is { } highlightTarget)
+        {
+            pageIndex = highlightTarget.PageIndex;
+            targetId = highlightTarget.Id;
+            SelectHighlight(tab, null);
+        }
+        else
+        {
+            return false;
+        }
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            await tab.Document.RemoveAnnotationAsync(pageIndex, target.Id);
+            await tab.Document.RemoveAnnotationAsync(pageIndex, targetId);
             RefreshPageAnnotations(tab, pageIndex, selectId: null);
             return true;
         }
         catch (Exception ex)
         {
             ReportAnnotationError(ex);
-            RefreshPageAnnotations(tab, pageIndex, selectId: target.Id);
+            RefreshPageAnnotations(tab, pageIndex, selectId: targetId);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Rola o visualizador até a marcação clicada na barra lateral direita e a seleciona.</summary>
+    public void NavigateToAnnotation(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (_activeTab is not { } tab || item.PageIndex < 0 || item.PageIndex >= tab.Pages.Count) return;
+
+        var page = tab.Pages[item.PageIndex];
+        var annotationOffsetInPage = item.Top * tab.Zoom * PageViewModel.DipPerPoint;
+        var marginAbove = Math.Max(40.0, _viewportHeight * 0.25);
+        var targetY = Math.Max(0, tab.Layout.ScrollOffsetForPage(item.PageIndex) + annotationOffsetInPage - marginAbove);
+        ScrollToOffsetRequested?.Invoke(targetY, CenteredHorizontalOffset(tab));
+
+        if (item.IsHighlight)
+        {
+            var match = page.Highlights.FirstOrDefault(h => h.Id == item.Id);
+            SelectHighlight(tab, match);
+        }
+        else
+        {
+            var match = page.Annotations.FirstOrDefault(a => a.Id == item.Id);
+            SelectAnnotation(tab, match);
+        }
+    }
+
+    /// <summary>Remove uma marcação diretamente a partir do botão de excluir na barra lateral direita.</summary>
+    public async Task<bool> DeleteAnnotationItemAsync(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (_activeTab is not { } tab || _isBusy || item.PageIndex < 0 || item.PageIndex >= tab.Pages.Count)
+            return false;
+
+        if (tab.SelectedAnnotation?.Id == item.Id)
+        {
+            CloseActiveEditorUi(tab);
+            SelectAnnotation(tab, null);
+        }
+        else if (tab.SelectedHighlight?.Id == item.Id)
+        {
+            SelectHighlight(tab, null);
+        }
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await tab.Document.RemoveAnnotationAsync(item.PageIndex, item.Id);
+            RefreshPageAnnotations(tab, item.PageIndex, selectId: null);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            RefreshPageAnnotations(tab, item.PageIndex, selectId: null);
             return false;
         }
         finally
@@ -1419,12 +1704,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            var byPage = tab.Document.GetAllFreeTextAnnotations();
+            var freeTextsByPage = tab.Document.GetAllFreeTextAnnotations();
+            var highlightsByPage = tab.Document.GetAllHighlightAnnotations();
             for (var i = 0; i < tab.Pages.Count; i++)
             {
                 tab.Pages[i].SetAnnotations(
-                    byPage.TryGetValue(i, out var items) ? items : Array.Empty<FreeTextAnnotation>());
+                    freeTextsByPage.TryGetValue(i, out var textItems) ? textItems : Array.Empty<FreeTextAnnotation>());
+                tab.Pages[i].SetHighlights(
+                    highlightsByPage.TryGetValue(i, out var highlightItems) ? highlightItems : Array.Empty<HighlightAnnotation>());
             }
+
+            RebuildDocumentAnnotationsList(tab);
             tab.AnnotationsLoaded = true;
         }
         catch (Exception ex)
@@ -1437,12 +1727,64 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         if (pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
 
-        var items = tab.Document.GetFreeTextAnnotations(pageIndex);
-        tab.Pages[pageIndex].SetAnnotations(items);
-        var toSelect = selectId is null
-            ? null
-            : tab.Pages[pageIndex].Annotations.FirstOrDefault(a => a.Id == selectId);
-        SelectAnnotation(tab, toSelect);
+        var textItems = tab.Document.GetFreeTextAnnotations(pageIndex);
+        var highlightItems = tab.Document.GetHighlightAnnotations(pageIndex);
+        tab.Pages[pageIndex].SetAnnotations(textItems);
+        tab.Pages[pageIndex].SetHighlights(highlightItems);
+        RebuildDocumentAnnotationsList(tab);
+
+        if (selectId is null)
+        {
+            SelectAnnotation(tab, null);
+            SelectHighlight(tab, null);
+            return;
+        }
+
+        var textMatch = tab.Pages[pageIndex].Annotations.FirstOrDefault(a => a.Id == selectId);
+        if (textMatch is not null)
+        {
+            SelectAnnotation(tab, textMatch);
+            return;
+        }
+
+        var highlightMatch = tab.Pages[pageIndex].Highlights.FirstOrDefault(h => h.Id == selectId);
+        SelectHighlight(tab, highlightMatch);
+    }
+
+    private void RebuildDocumentAnnotationsList(DocumentTabViewModel tab)
+    {
+        var items = new List<AnnotationListItemViewModel>();
+        for (var i = 0; i < tab.Pages.Count; i++)
+        {
+            var page = tab.Pages[i];
+            var pageItems = new List<AnnotationListItemViewModel>(page.Annotations.Count + page.Highlights.Count);
+            foreach (var h in page.Highlights)
+                pageItems.Add(new AnnotationListItemViewModel(h.Id, i, h.Top, isHighlight: true, h.Text, h.Color));
+            foreach (var a in page.Annotations)
+                pageItems.Add(new AnnotationListItemViewModel(a.Id, i, a.Top, isHighlight: false, a.Text, a.Color));
+            pageItems.Sort((x, y) => x.Top.CompareTo(y.Top));
+            items.AddRange(pageItems);
+        }
+
+        tab.DocumentAnnotations.Clear();
+        foreach (var item in items)
+            tab.DocumentAnnotations.Add(item);
+
+        SyncSidebarSelection(tab);
+
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(DocumentAnnotations));
+            Raise(nameof(HasDocumentAnnotations));
+            Raise(nameof(AnnotationsSummary));
+        }
+    }
+
+    private static void SyncSidebarSelection(DocumentTabViewModel tab)
+    {
+        var selectedId = tab.SelectedAnnotation?.Id ?? tab.SelectedHighlight?.Id;
+        foreach (var item in tab.DocumentAnnotations)
+            item.IsSelected = selectedId is not null && item.Id == selectedId;
     }
 
     private void ReportAnnotationError(Exception ex)
@@ -1472,7 +1814,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             page.ApplyZoom(tab.Zoom);
         Relayout(tab);
 
-        if (_isAnnotationMode)
+        if (_isAnnotationMode || _isAnnotationsSidebarOpen)
             ReloadAllAnnotations(tab);
 
         CancelRecentThumbnails();
@@ -1499,10 +1841,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (newTab is not null)
         {
             newTab.IsActive = true;
-            if (_isAnnotationMode && !newTab.AnnotationsLoaded)
+            if ((_isAnnotationMode || _isAnnotationsSidebarOpen) && !newTab.AnnotationsLoaded)
                 ReloadAllAnnotations(newTab);
             if (newTab.SelectedAnnotation is { } selected)
                 SyncStyleFrom(selected.Color, selected.FontSize);
+            else if (newTab.SelectedHighlight is { } selectedHighlight)
+                AnnotationColor = selectedHighlight.Color;
         }
 
         Raise(nameof(ActiveTab));
@@ -1514,6 +1858,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(CanUndo));
         Raise(nameof(CanRedo));
         Raise(nameof(IsSidebarShown));
+        Raise(nameof(IsAnnotationsSidebarShown));
         Raise(nameof(IsAnnotationBarShown));
         Raise(nameof(IsAreaSelectionActive));
         Raise(nameof(Title));
@@ -1523,6 +1868,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(PageIndicator));
         Raise(nameof(SelectedAnnotation));
         Raise(nameof(HasSelectedAnnotation));
+        Raise(nameof(SelectedHighlight));
+        Raise(nameof(HasSelectedHighlight));
+        Raise(nameof(DocumentAnnotations));
+        Raise(nameof(HasDocumentAnnotations));
+        Raise(nameof(AnnotationsSummary));
         Raise(nameof(ActiveEditor));
         Raise(nameof(HasActiveEditor));
         Raise(nameof(AreaSelection));
@@ -1624,17 +1974,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 ClearPendingImage(tab);
         }
 
-        if (_isAnnotationMode)
+        if (_isAnnotationMode || _isAnnotationsSidebarOpen)
         {
-            var selectedId = tab.SelectedAnnotation?.Id;
+            var selectedTextId = tab.SelectedAnnotation?.Id;
+            var selectedHighlightId = tab.SelectedHighlight?.Id;
             ReloadAllAnnotations(tab);
-            if (selectedId is not null)
+            if (selectedTextId is not null)
             {
                 var match = tab.Pages
                     .SelectMany(p => p.Annotations)
-                    .FirstOrDefault(a => a.Id == selectedId);
+                    .FirstOrDefault(a => a.Id == selectedTextId);
                 SelectAnnotation(tab, match);
             }
+            else if (selectedHighlightId is not null)
+            {
+                var match = tab.Pages
+                    .SelectMany(p => p.Highlights)
+                    .FirstOrDefault(h => h.Id == selectedHighlightId);
+                SelectHighlight(tab, match);
+            }
+        }
+        else
+        {
+            tab.AnnotationsLoaded = false;
         }
 
         tab.NotifyUnsavedChangesChanged();

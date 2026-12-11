@@ -440,4 +440,79 @@ public sealed class PdfAnnotationsTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void VisualHighlight_AddReadUpdateColorAndRemove_RoundTrips()
+    {
+        var areas = new[]
+        {
+            new VisualRect(40, 60, 220, 76),
+            new VisualRect(40, 80, 160, 96),
+        };
+
+        var (pdf, created) = PdfAnnotations.AddHighlightVisual(
+            BlankPdf(pages: 2), 1, areas, PdfColor.HighlightYellow, "Trecho destacado");
+
+        var list = PdfAnnotations.GetHighlightAnnotations(pdf, 1);
+        var loaded = Assert.Single(list);
+        Assert.Equal(created.Id, loaded.Id);
+        Assert.Equal("Trecho destacado", loaded.Text);
+        Assert.Equal(PdfColor.HighlightYellow, loaded.Color);
+        Assert.Equal(2, loaded.Quads.Count);
+        Assert.Equal(40, loaded.Left, 2);
+        Assert.Equal(60, loaded.Top, 2);
+        Assert.Equal(180, loaded.Width, 2);
+        Assert.Equal(36, loaded.Height, 2);
+
+        var newColor = new PdfColor(29, 78, 216);
+        var recolored = PdfAnnotations.UpdateHighlightColor(pdf, 1, created.Id, newColor);
+        var all = PdfAnnotations.GetAllHighlightAnnotations(recolored);
+        Assert.Single(all);
+        Assert.Equal(newColor, all[1].Single().Color);
+
+        var removed = PdfAnnotations.RemoveAnnotation(recolored, 1, created.Id);
+        Assert.Empty(PdfAnnotations.GetHighlightAnnotations(removed, 1));
+    }
+
+    [Fact]
+    public void SelectText_OnBlankPage_ReportsNoTextLayer()
+    {
+        using var renderer = PdfRenderer.Open(BlankPdf(pages: 1));
+        var selection = renderer.SelectText(0, 20, 20, 120, 40);
+
+        Assert.False(selection.HasTextLayer);
+        Assert.Empty(selection.Rects);
+        Assert.Equal(string.Empty, selection.Text);
+    }
+
+    [Fact]
+    public void SelectText_OnPageWithText_ReturnsLineRectsAndExtractedText()
+    {
+        var document = new PdfDocument();
+        var page = document.AddPage();
+        page.Width = 400;
+        page.Height = 300;
+        var stream = new PdfDictionary(document);
+        stream.CreateStream(System.Text.Encoding.ASCII.GetBytes("BT /F1 14 Tf 40 240 Td (Folio marca texto) Tj ET"));
+        var font = new PdfDictionary(document);
+        font.Elements.SetName("/Type", "/Font");
+        font.Elements.SetName("/Subtype", "/Type1");
+        font.Elements.SetName("/BaseFont", "/Helvetica");
+        var fonts = new PdfDictionary(document);
+        fonts.Elements["/F1"] = font;
+        var resources = new PdfDictionary(document);
+        resources.Elements["/Font"] = fonts;
+        page.Elements["/Resources"] = resources;
+        page.Elements.SetReference("/Contents", stream);
+        using var ms = new MemoryStream();
+        document.Save(ms, closeStream: false);
+
+        using var renderer = PdfRenderer.Open(ms.ToArray());
+        // y=240 em espaço PDF (altura 300) equivale a y visual ~60 (linha entre ~48 e ~62)
+        var selection = renderer.SelectText(0, 42, 55, 160, 55);
+
+        Assert.True(selection.HasTextLayer);
+        Assert.NotEmpty(selection.Rects);
+        Assert.Contains("Folio", selection.Text, StringComparison.Ordinal);
+    }
 }

@@ -9,6 +9,7 @@ public enum AnnotationTool
 {
     Select,
     Text,
+    Highlight,
 }
 
 /// <summary>Opção de cor exibida na barra de anotação.</summary>
@@ -237,5 +238,134 @@ public sealed class ActiveTextEditorViewModel : ObservableObject
         Raise(nameof(DisplayTop));
         Raise(nameof(DisplayWidth));
         Raise(nameof(DisplayFontSize));
+    }
+}
+
+/// <summary>Retângulo individual de um destaque (ou pré-visualização durante o arraste) em coordenadas de exibição.</summary>
+public sealed class HighlightQuadViewModel : ObservableObject
+{
+    private double _zoom;
+
+    public HighlightQuadViewModel(VisualRect rect, PdfColor color, double zoom)
+    {
+        Rect = rect;
+        _zoom = zoom;
+        var brush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(110, color.R, color.G, color.B));
+        brush.Freeze();
+        PreviewBrush = brush;
+    }
+
+    public VisualRect Rect { get; }
+    public SolidColorBrush PreviewBrush { get; }
+
+    public double DisplayLeft => Rect.Left * _zoom * PageViewModel.DipPerPoint;
+    public double DisplayTop => Rect.Top * _zoom * PageViewModel.DipPerPoint;
+    public double DisplayWidth => Math.Max(4, Rect.Width * _zoom * PageViewModel.DipPerPoint);
+    public double DisplayHeight => Math.Max(4, Rect.Height * _zoom * PageViewModel.DipPerPoint);
+
+    public void ApplyZoom(double zoom)
+    {
+        _zoom = zoom;
+        Raise(nameof(DisplayLeft));
+        Raise(nameof(DisplayTop));
+        Raise(nameof(DisplayWidth));
+        Raise(nameof(DisplayHeight));
+    }
+}
+
+/// <summary>Representação visual de um destaque (<c>/Highlight</c>) sobre uma página, para seleção e exclusão.</summary>
+public sealed class HighlightAnnotationViewModel : ObservableObject
+{
+    private int _pageIndex;
+    private double _zoom;
+    private bool _isSelected;
+
+    public HighlightAnnotationViewModel(int pageIndex, HighlightAnnotation model, double zoom)
+    {
+        _pageIndex = pageIndex;
+        Id = model.Id;
+        Left = model.Left;
+        Top = model.Top;
+        Width = model.Width;
+        Height = model.Height;
+        Text = model.Text;
+        Color = model.Color;
+        _zoom = zoom;
+        Quads = model.Quads.Select(q => new HighlightQuadViewModel(q, model.Color, zoom)).ToArray();
+    }
+
+    public string Id { get; }
+    public string Text { get; }
+    public PdfColor Color { get; }
+    public double Left { get; }
+    public double Top { get; }
+    public double Width { get; }
+    public double Height { get; }
+    public IReadOnlyList<HighlightQuadViewModel> Quads { get; }
+
+    public int PageIndex
+    {
+        get => _pageIndex;
+        internal set => Set(ref _pageIndex, value);
+    }
+
+    public double DisplayLeft => Left * _zoom * PageViewModel.DipPerPoint;
+    public double DisplayTop => Top * _zoom * PageViewModel.DipPerPoint;
+    public double DisplayWidth => Math.Max(8, Width * _zoom * PageViewModel.DipPerPoint);
+    public double DisplayHeight => Math.Max(8, Height * _zoom * PageViewModel.DipPerPoint);
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        internal set => Set(ref _isSelected, value);
+    }
+
+    public void ApplyZoom(double zoom)
+    {
+        _zoom = zoom;
+        foreach (var quad in Quads)
+            quad.ApplyZoom(zoom);
+        Raise(nameof(DisplayLeft));
+        Raise(nameof(DisplayTop));
+        Raise(nameof(DisplayWidth));
+        Raise(nameof(DisplayHeight));
+    }
+}
+
+/// <summary>Item listado na barra lateral direita de marcações (destaques e textos) para navegação rápida.</summary>
+public sealed class AnnotationListItemViewModel : ObservableObject
+{
+    private bool _isSelected;
+
+    public AnnotationListItemViewModel(
+        string id, int pageIndex, double top, bool isHighlight, string text, PdfColor color)
+    {
+        Id = id;
+        PageIndex = pageIndex;
+        Top = top;
+        IsHighlight = isHighlight;
+        Color = color;
+        ColorBrush = AnnotationColorOption.FreezeBrush(color);
+        var trimmed = text.Trim();
+        PreviewText = string.IsNullOrEmpty(trimmed)
+            ? (isHighlight ? $"Destaque na página {pageIndex + 1}" : "(Texto vazio)")
+            : trimmed;
+    }
+
+    public string Id { get; }
+    public int PageIndex { get; }
+    public int PageNumber => PageIndex + 1;
+    public double Top { get; }
+    public bool IsHighlight { get; }
+    public string TypeLabel => IsHighlight ? "Destaque" : "Texto";
+    public string HeaderLabel => $"Pág. {PageNumber} · {TypeLabel}";
+    public string PreviewText { get; }
+    public PdfColor Color { get; }
+    public SolidColorBrush ColorBrush { get; }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        internal set => Set(ref _isSelected, value);
     }
 }

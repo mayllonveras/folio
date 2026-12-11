@@ -99,6 +99,12 @@ public sealed class PageViewModel : ObservableObject
     /// <summary>Anotações de texto livre desta página, posicionadas em coordenadas visuais.</summary>
     public ObservableCollection<TextAnnotationViewModel> Annotations { get; } = new();
 
+    /// <summary>Destaques (<c>/Highlight</c>) desta página, posicionados em coordenadas visuais.</summary>
+    public ObservableCollection<HighlightAnnotationViewModel> Highlights { get; } = new();
+
+    /// <summary>Pré-visualização ao vivo do marca-texto enquanto o usuário arrasta sobre a página.</summary>
+    public ObservableCollection<HighlightQuadViewModel> HighlightPreview { get; } = new();
+
     /// <summary>Editor de texto inline aberto sobre esta página, ou <c>null</c>.</summary>
     public ActiveTextEditorViewModel? ActiveEditor
     {
@@ -146,6 +152,24 @@ public sealed class PageViewModel : ObservableObject
             Annotations.Add(new TextAnnotationViewModel(_index, item, _zoom));
     }
 
+    /// <summary>Substitui os destaques exibidos sobre esta página.</summary>
+    public void SetHighlights(IReadOnlyList<HighlightAnnotation> items)
+    {
+        Highlights.Clear();
+        foreach (var item in items)
+            Highlights.Add(new HighlightAnnotationViewModel(_index, item, _zoom));
+    }
+
+    /// <summary>Atualiza a pré-visualização ao vivo do marca-texto durante o arraste.</summary>
+    public void SetHighlightPreview(IReadOnlyList<VisualRect> rects, PdfColor color)
+    {
+        HighlightPreview.Clear();
+        foreach (var rect in rects)
+            HighlightPreview.Add(new HighlightQuadViewModel(rect, color, _zoom));
+    }
+
+    public void ClearHighlightPreview() => HighlightPreview.Clear();
+
     /// <summary>Muda o zoom (1.0 = 100%). Se a página estiver ativa, renderiza de novo após uma pequena pausa.</summary>
     public void ApplyZoom(double zoom)
     {
@@ -154,6 +178,10 @@ public sealed class PageViewModel : ObservableObject
         DisplayHeight = HeightPoints * zoom * DipPerPoint;
         foreach (var annotation in Annotations)
             annotation.ApplyZoom(zoom);
+        foreach (var highlight in Highlights)
+            highlight.ApplyZoom(zoom);
+        foreach (var preview in HighlightPreview)
+            preview.ApplyZoom(zoom);
         _activeEditor?.ApplyZoom(zoom);
         _areaSelection?.ApplyZoom(zoom);
         _pendingImage?.ApplyZoom(zoom);
@@ -174,6 +202,8 @@ public sealed class PageViewModel : ObservableObject
 
         foreach (var annotation in Annotations)
             annotation.PageIndex = newIndex;
+        foreach (var highlight in Highlights)
+            highlight.PageIndex = newIndex;
         if (_activeEditor is not null)
             _activeEditor.PageIndex = newIndex;
         if (_areaSelection is not null)

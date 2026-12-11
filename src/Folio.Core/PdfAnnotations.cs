@@ -39,6 +39,20 @@ public sealed record FreeTextAnnotation(
     PdfColor Color);
 
 /// <summary>
+/// Anotação de destaque (<c>/Highlight</c>) descrita em coordenadas visuais da página: pontos com origem no canto
+/// <b>superior</b> esquerdo (y cresce para baixo), já considerando <c>/CropBox</c>, <c>/MediaBox</c> e <c>/Rotate</c>.
+/// </summary>
+public sealed record HighlightAnnotation(
+    string Id,
+    IReadOnlyList<VisualRect> Quads,
+    double Left,
+    double Top,
+    double Width,
+    double Height,
+    string Text,
+    PdfColor Color);
+
+/// <summary>
 /// Grava e lê anotações padrão do PDF (destaque e texto livre) para que apareçam e continuem editáveis em outros leitores.
 ///
 /// <para><b>Por que PDFsharp e não PDFium</b> (prova de conceito da #10): o PDFium cria a anotação, mas o
@@ -241,24 +255,142 @@ public static class PdfAnnotations
 
         return Edit(pdf, pageIndex, (document, page) =>
         {
-            var state = new PdfDictionary(document);
-            state.Elements.SetName("/Type", "/ExtGState");
-            state.Elements.SetName("/BM", "/Multiply");
-            var states = new PdfDictionary(document);
-            states.Elements["/GS0"] = state;
-            var resources = new PdfDictionary(document);
-            resources.Elements["/ExtGState"] = states;
-
             var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents: null, id: null);
-            // Ordem convencional de cada quadrilátero (a do Acrobat): superior esquerdo, superior direito,
-            // inferior esquerdo, inferior direito.
-            var quads = new PdfArray(document);
-            foreach (var a in areas)
-                foreach (var value in new[] { a.Left, a.Top, a.Right, a.Top, a.Left, a.Bottom, a.Right, a.Bottom })
-                    quads.Elements.Add(new PdfReal(value));
-            annotation.Elements["/QuadPoints"] = quads;
-            SetAppearance(document, annotation, bounds, matrix: null, resources, Encoding.ASCII.GetBytes(content.ToString()));
+            ApplyHighlightQuadsAndAppearance(document, annotation, bounds, areas, ink);
         });
+    }
+
+    /// <summary>
+    /// Acrescenta um destaque (<c>/Highlight</c>) usando coordenadas <b>visuais</b> da página (pontos a partir do
+    /// canto superior esquerdo, já considerando <c>/CropBox</c>, <c>/MediaBox</c> e <c>/Rotate</c>).
+    /// </summary>
+    public static (byte[] Pdf, HighlightAnnotation Annotation) AddHighlightVisual(
+        ReadOnlyMemory<byte> pdf,
+        int pageIndex,
+        IReadOnlyList<VisualRect> visualAreas,
+        PdfColor? color = null,
+        string? text = null)
+    {
+        ArgumentNullException.ThrowIfNull(visualAreas);
+        if (visualAreas.Count == 0)
+            throw new ArgumentException("Informe ao menos uma área para destacar.", nameof(visualAreas));
+        if (visualAreas.Any(a => !(a.Width > 0) || !(a.Height > 0)))
+            throw new ArgumentException("Cada área do destaque precisa ter largura e altura positivas.", nameof(visualAreas));
+
+        var ink = color ?? PdfColor.HighlightYellow;
+        var id = Guid.NewGuid().ToString("D");
+        var contents = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+        var updated = Edit(pdf, pageIndex, (document, page) =>
+        {
+            var geom = PageGeometry.From(page);
+            var pdfAreas = visualAreas
+                .Select(a => geom.VisualToPdfRect(a.Left, a.Top, a.Width, a.Height))
+                .ToArray();
+            var bounds = new PdfRect(
+                pdfAreas.Min(a => a.Left),
+                pdfAreas.Min(a => a.Bottom),
+                pdfAreas.Max(a => a.Right),
+                pdfAreas.Max(a => a.Top));
+
+            var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents, id);
+            ApplyHighlightQuadsAndAppearance(document, annotation, bounds, pdfAreas, ink);
+        });
+
+        var minLeft = visualAreas.Min(a => a.Left);
+        var minTop = visualAreas.Min(a => a.Top);
+        var maxRight = visualAreas.Max(a => a.Right);
+        var maxBottom = visualAreas.Max(a => a.Bottom);
+        var created = new HighlightAnnotation(
+            id,
+            visualAreas.ToArray(),
+            minLeft,
+            minTop,
+            maxRight - minLeft,
+            maxBottom - minTop,
+            contents ?? string.Empty,
+            ink);
+        return (updated, created);
+    }
+
+    /// <summary>Lista as anotações <c>/Highlight</c> da página <paramref name="pageIndex"/> em coordenadas visuais.</summary>
+    public static IReadOnlyList<HighlightAnnotation> GetHighlightAnnotations(ReadOnlyMemory<byte> pdf, int pageIndex)
+    {
+        using var document = PdfSharpEditor.Open(pdf, PdfDocumentOpenMode.Import);
+        if (pageIndex < 0 || pageIndex >= document.PageCount)
+            throw new ArgumentOutOfRangeException(
+                nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {document.PageCount - 1}).");
+
+        return ReadPageHighlights(document.Pages[pageIndex]);
+    }
+
+    /// <summary>
+    /// Lista as anotações <c>/Highlight</c> de todas as páginas que as possuem numa única leitura do PDF.
+    /// </summary>
+    public static Dictionary<int, IReadOnlyList<HighlightAnnotation>> GetAllHighlightAnnotations(ReadOnlyMemory<byte> pdf)
+    {
+        using var document = PdfSharpEditor.Open(pdf, PdfDocumentOpenMode.Import);
+        var result = new Dictionary<int, IReadOnlyList<HighlightAnnotation>>();
+        for (var i = 0; i < document.PageCount; i++)
+        {
+            var list = ReadPageHighlights(document.Pages[i]);
+            if (list.Count > 0)
+                result[i] = list;
+        }
+
+        return result;
+    }
+
+    /// <summary>Atualiza a cor de um destaque (<c>/Highlight</c>) existente.</summary>
+    public static byte[] UpdateHighlightColor(
+        ReadOnlyMemory<byte> pdf, int pageIndex, string annotationId, PdfColor color)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
+
+        return Edit(pdf, pageIndex, (document, page) =>
+        {
+            var (_, annotation) = FindAnnotationOrThrow(page, annotationId);
+            var pdfAreas = ReadHighlightPdfRects(annotation);
+            if (pdfAreas.Count == 0)
+                throw new InvalidOperationException("O destaque não possui áreas válidas para atualizar.");
+
+            var bounds = new PdfRect(
+                pdfAreas.Min(a => a.Left),
+                pdfAreas.Min(a => a.Bottom),
+                pdfAreas.Max(a => a.Right),
+                pdfAreas.Max(a => a.Top));
+
+            annotation.Elements["/C"] = new PdfArray(document,
+                new PdfReal(color.R / 255.0), new PdfReal(color.G / 255.0), new PdfReal(color.B / 255.0));
+            annotation.Elements["/M"] = new PdfString(PdfDate(DateTimeOffset.Now));
+            ApplyHighlightQuadsAndAppearance(document, annotation, bounds, pdfAreas, color);
+        });
+    }
+
+    private static void ApplyHighlightQuadsAndAppearance(
+        PdfDocument document, PdfDictionary annotation, PdfRect bounds, IReadOnlyList<PdfRect> areas, PdfColor ink)
+    {
+        var content = new StringBuilder("/GS0 gs ").Append(Rgb(ink)).Append(" rg ");
+        foreach (var area in areas)
+            content.Append(Num(area.Left)).Append(' ').Append(Num(area.Bottom)).Append(' ')
+                .Append(Num(area.Width)).Append(' ').Append(Num(area.Height)).Append(" re f ");
+
+        var state = new PdfDictionary(document);
+        state.Elements.SetName("/Type", "/ExtGState");
+        state.Elements.SetName("/BM", "/Multiply");
+        var states = new PdfDictionary(document);
+        states.Elements["/GS0"] = state;
+        var resources = new PdfDictionary(document);
+        resources.Elements["/ExtGState"] = states;
+
+        // Ordem convencional de cada quadrilátero (a do Acrobat): superior esquerdo, superior direito,
+        // inferior esquerdo, inferior direito.
+        var quads = new PdfArray(document);
+        foreach (var a in areas)
+            foreach (var value in new[] { a.Left, a.Top, a.Right, a.Top, a.Left, a.Bottom, a.Right, a.Bottom })
+                quads.Elements.Add(new PdfReal(value));
+        annotation.Elements["/QuadPoints"] = quads;
+        SetAppearance(document, annotation, bounds, matrix: null, resources, Encoding.ASCII.GetBytes(content.ToString()));
     }
 
     private static void ValidateFreeTextArgs(string text, double width, double fontSize)
@@ -388,6 +520,119 @@ public static class PdfAnnotations
         }
 
         return result;
+    }
+
+    private static IReadOnlyList<HighlightAnnotation> ReadPageHighlights(PdfPage page)
+    {
+        var annots = page.Elements.GetArray("/Annots");
+        if (annots is null || annots.Elements.Count == 0)
+            return Array.Empty<HighlightAnnotation>();
+
+        var geom = PageGeometry.From(page);
+        var result = new List<HighlightAnnotation>();
+        for (var i = 0; i < annots.Elements.Count; i++)
+        {
+            var dict = ResolveDictionary(annots.Elements[i]);
+            if (dict is null) continue;
+            if (!string.Equals(dict.Elements.GetName("/Subtype"), "/Highlight", StringComparison.Ordinal))
+                continue;
+
+            var pdfRects = ReadHighlightPdfRects(dict);
+            if (pdfRects.Count == 0)
+                continue;
+
+            var quads = new List<VisualRect>(pdfRects.Count);
+            foreach (var pdfRect in pdfRects)
+            {
+                var (left, top, width, height) = geom.PdfToVisualRect(pdfRect);
+                if (width > 0 && height > 0)
+                    quads.Add(new VisualRect(left, top, left + width, top + height));
+            }
+
+            if (quads.Count == 0)
+                continue;
+
+            var minLeft = quads.Min(q => q.Left);
+            var minTop = quads.Min(q => q.Top);
+            var maxRight = quads.Max(q => q.Right);
+            var maxBottom = quads.Max(q => q.Bottom);
+
+            var nm = dict.Elements.GetString("/NM");
+            var id = string.IsNullOrWhiteSpace(nm) ? $"{FallbackIdPrefix}{i}" : nm;
+            var text = dict.Elements.GetString("/Contents") ?? "";
+            var color = ReadColorEntry(dict) ?? PdfColor.HighlightYellow;
+            result.Add(new HighlightAnnotation(
+                id, quads, minLeft, minTop, maxRight - minLeft, maxBottom - minTop, text, color));
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<PdfRect> ReadHighlightPdfRects(PdfDictionary dict)
+    {
+        var quadPoints = dict.Elements.GetArray("/QuadPoints");
+        if (quadPoints is not null && quadPoints.Elements.Count >= 8)
+        {
+            var rects = new List<PdfRect>(quadPoints.Elements.Count / 8);
+            for (var i = 0; i + 7 < quadPoints.Elements.Count; i += 8)
+            {
+                var xs = new[]
+                {
+                    quadPoints.Elements.GetReal(i),
+                    quadPoints.Elements.GetReal(i + 2),
+                    quadPoints.Elements.GetReal(i + 4),
+                    quadPoints.Elements.GetReal(i + 6),
+                };
+                var ys = new[]
+                {
+                    quadPoints.Elements.GetReal(i + 1),
+                    quadPoints.Elements.GetReal(i + 3),
+                    quadPoints.Elements.GetReal(i + 5),
+                    quadPoints.Elements.GetReal(i + 7),
+                };
+
+                var rect = NormalizeRect(xs.Min(), ys.Min(), xs.Max(), ys.Max());
+                if (rect.Width > 0 && rect.Height > 0)
+                    rects.Add(rect);
+            }
+
+            if (rects.Count > 0)
+                return rects;
+        }
+
+        var rectArray = dict.Elements.GetArray("/Rect");
+        if (rectArray is not null && rectArray.Elements.Count >= 4)
+        {
+            var pdfRect = NormalizeRect(
+                rectArray.Elements.GetReal(0),
+                rectArray.Elements.GetReal(1),
+                rectArray.Elements.GetReal(2),
+                rectArray.Elements.GetReal(3));
+            if (pdfRect.Width > 0 && pdfRect.Height > 0)
+                return new[] { pdfRect };
+        }
+
+        return Array.Empty<PdfRect>();
+    }
+
+    private static PdfColor? ReadColorEntry(PdfDictionary annotation)
+    {
+        var c = annotation.Elements.GetArray("/C");
+        if (c is not null && c.Elements.Count >= 3)
+        {
+            return new PdfColor(
+                ToByte(c.Elements.GetReal(0)),
+                ToByte(c.Elements.GetReal(1)),
+                ToByte(c.Elements.GetReal(2)));
+        }
+
+        if (c is not null && c.Elements.Count == 1)
+        {
+            var v = ToByte(c.Elements.GetReal(0));
+            return new PdfColor(v, v, v);
+        }
+
+        return null;
     }
 
     private static (int Index, PdfDictionary Dictionary) FindAnnotationOrThrow(PdfPage page, string annotationId)
