@@ -45,6 +45,13 @@ do macOS para PDF. Escopo inicial:
   páginas funcionou em todos no PDFium. Em sequência, os dois cobriram 100%. Os bytes dos fluxos de imagem JPEG saem idênticos nos dois. Não troque a ordem nem
   remova o PDFium sem refazer essa validação. As falhas viram `PdfEditException` (mensagem em português);
   argumentos inválidos continuam como `ArgumentException`/`InvalidOperationException`.
+- **Anotações são gravadas pelo PDFsharp, não pelo PDFium** (prova de conceito da #10, 2026-12-11): `PdfAnnotations`
+  monta `/Highlight` e `/FreeText` com aparência própria (`/AP`) e a Helvetica com `WinAnsiEncoding` nos recursos.
+  O `FPDFAnnot_SetAP` do PDFium grava a aparência **sem** `/Resources` (o texto fica sem fonte: o PDFium desenha, o
+  Poppler não) e o `FPDFAnnot_AppendObject` não aceita `FreeText`. A WinAnsi cobre o português sem embutir fonte;
+  caracteres fora dela saem como "?" na aparência, mas o texto inteiro fica em `/Contents`. Conferido no PDFium e no
+  Poppler; Acrobat, Edge e Preview ainda precisam de conferência manual. Detalhes: memória
+  [anotacoes-no-pdf](.agents/memory/anotacoes-no-pdf.md).
 - **Licença do Folio: MIT** (decidida pelo usuário em 2026-12-11). Evitar bibliotecas AGPL/GPL ou pagas (ex.:
   iText) sem decisão explícita do usuário. Toda dependência distribuída com o app entra no
   `THIRD-PARTY-NOTICES.md` (e o texto da licença em `licenses/`, quando for longo).
@@ -109,6 +116,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`/`PdfOperations`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
 | Zoom, rolagem, páginas visíveis | `MainViewModel` (cálculos) e `MainWindow.xaml.cs` (só o que é visual) | `MainViewModelEditingTests`; ver #41 |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
+| Anotações (destaque, texto) | `PdfAnnotations` (coordenadas em pontos do PDF, origem embaixo à esquerda) | `PdfAnnotationsTests` |
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
 
