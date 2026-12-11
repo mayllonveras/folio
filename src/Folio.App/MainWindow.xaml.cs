@@ -67,6 +67,16 @@ public partial class MainWindow : Window
     private void AddKeyBinding(ICommand command, Key key, ModifierKeys modifiers = ModifierKeys.Control)
         => InputBindings.Add(new KeyBinding(command, key, modifiers));
 
+    private void OpenButtonMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { ContextMenu: { } menu } button) return;
+
+        menu.PlacementTarget = button;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.DataContext = DataContext;
+        menu.IsOpen = true;
+    }
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         _viewModel.DpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;

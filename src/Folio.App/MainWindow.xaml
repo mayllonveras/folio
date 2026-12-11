@@ -49,30 +49,51 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Barra de ferramentas -->
+        <!-- Barra de ferramentas / menus -->
         <Border Grid.Row="0" Background="{StaticResource ToolbarBrush}"
                 BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1">
             <DockPanel Margin="8,6" LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding OpenCommand}"
-                            ToolTip="Abrir PDF (Ctrl+O)">
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Click="OpenButtonMenu_Click"
+                            ToolTip="Menu Arquivo">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Abrir…"
+                                          InputGestureText="Ctrl+O"
+                                          Command="{Binding OpenCommand}"/>
+                                <MenuItem Header="Abrir recentes"
+                                          ItemsSource="{Binding RecentFiles}"
+                                          IsEnabled="{Binding HasRecentFiles}">
+                                    <MenuItem.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding FileName}"/>
+                                        </DataTemplate>
+                                    </MenuItem.ItemTemplate>
+                                    <MenuItem.ItemContainerStyle>
+                                        <Style TargetType="MenuItem">
+                                            <Setter Property="ToolTip" Value="{Binding FilePath}"/>
+                                            <Setter Property="Command" Value="{Binding DataContext.OpenRecentCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                            <Setter Property="CommandParameter" Value="{Binding}"/>
+                                        </Style>
+                                    </MenuItem.ItemContainerStyle>
+                                </MenuItem>
+                                <Separator/>
+                                <MenuItem Header="Salvar"
+                                          InputGestureText="Ctrl+S"
+                                          Command="{Binding SaveCommand}"/>
+                                <MenuItem Header="Salvar como…"
+                                          InputGestureText="Ctrl+Shift+S"
+                                          Command="{Binding SaveAsCommand}"/>
+                                <Separator/>
+                                <MenuItem Header="Imprimir…"
+                                          InputGestureText="Ctrl+P"
+                                          Command="{Binding PrintCommand}"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8E5;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Abrir…"/>
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding SaveCommand}"
-                            ToolTip="Salvar (Ctrl+S)">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE74E;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Salvar"/>
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding SaveAsCommand}"
-                            ToolTip="Salvar como… (Ctrl+Shift+S)">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE792;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Salvar como…"/>
+                            <TextBlock Text="Arquivo"/>
+                            <TextBlock Style="{StaticResource GlyphText}" Margin="6,1,0,0" FontSize="10" Text="&#xE70D;"/>
                         </StackPanel>
                     </Button>
                     <Button Style="{StaticResource ToolbarButton}" Command="{Binding PrintCommand}"
@@ -101,18 +122,23 @@
                             <TextBlock Margin="8,0,0,0" Text="Anotar"/>
                         </StackPanel>
                     </ToggleButton>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding InsertBlankPageCommand}"
-                            ToolTip="Inserir página em branco depois da atual (Ctrl+Shift+B)">
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Click="OpenButtonMenu_Click"
+                            IsEnabled="{Binding HasDocument}"
+                            ToolTip="Inserir página em branco ou de outro PDF">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Página em branco"
+                                          InputGestureText="Ctrl+Shift+B"
+                                          Command="{Binding InsertBlankPageCommand}"/>
+                                <MenuItem Header="Inserir de um PDF…"
+                                          Command="{Binding InsertPagesFromFileCommand}"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7C3;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Página em branco"/>
-                        </StackPanel>
-                    </Button>
-                    <Button Style="{StaticResource ToolbarButton}" Command="{Binding InsertPagesFromFileCommand}"
-                            ToolTip="Inserir páginas de outro PDF…">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE8F4;"/>
-                            <TextBlock Margin="8,0,0,0" Text="Inserir PDF…"/>
+                            <TextBlock Margin="8,0,0,0" Text="Inserir página"/>
+                            <TextBlock Style="{StaticResource GlyphText}" Margin="6,1,0,0" FontSize="10" Text="&#xE70D;"/>
                         </StackPanel>
                     </Button>
                 </StackPanel>
