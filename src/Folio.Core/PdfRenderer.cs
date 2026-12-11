@@ -309,8 +309,9 @@ public sealed class PdfRenderer : IDisposable
                             rects.Add(new VisualRect(vLeft, vTop, vRight, vBottom));
                     }
 
+                    var mergedRects = PdfAnnotations.MergeLineRects(rects);
                     var text = ExtractText(textPage, first, count);
-                    return new PageTextSelection(true, rects, text);
+                    return new PageTextSelection(true, mergedRects, text);
                 }
                 finally
                 {

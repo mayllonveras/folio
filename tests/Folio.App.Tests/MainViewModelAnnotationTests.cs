@@ -255,4 +255,22 @@ public sealed class MainViewModelAnnotationTests : IDisposable
         Assert.Empty(vm.DocumentAnnotations);
         Assert.Empty(vm.Pages[0].Highlights);
     }
+
+    [Fact]
+    public async Task Highlight_OverlappingDrags_MergeIntoSingleHighlightAndSidebarEntry()
+    {
+        var (vm, _, _) = Open("mesclar.pdf");
+        vm.SetViewport(0, 800, 600);
+        vm.IsAnnotationMode = true;
+        vm.SelectedTool = AnnotationTool.Highlight;
+
+        await vm.CommitHighlightDragAsync(0, 40, 60, 150, 76);
+        await vm.CommitHighlightDragAsync(0, 40, 60, 150, 76);
+        await vm.CommitHighlightDragAsync(0, 120, 60, 240, 76);
+
+        var highlight = Assert.Single(vm.Pages[0].Highlights);
+        Assert.Equal(40, highlight.Left, 2);
+        Assert.Equal(200, highlight.Width, 2);
+        Assert.Single(vm.DocumentAnnotations);
+    }
 }

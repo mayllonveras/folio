@@ -263,6 +263,7 @@ public static class PdfAnnotations
     /// <summary>
     /// Acrescenta um destaque (<c>/Highlight</c>) usando coordenadas <b>visuais</b> da página (pontos a partir do
     /// canto superior esquerdo, já considerando <c>/CropBox</c>, <c>/MediaBox</c> e <c>/Rotate</c>).
+    /// Destaques já existentes que se sobreponham às áreas informadas são mesclados em um único destaque contínuo.
     /// </summary>
     public static (byte[] Pdf, HighlightAnnotation Annotation) AddHighlightVisual(
         ReadOnlyMemory<byte> pdf,
@@ -279,12 +280,44 @@ public static class PdfAnnotations
 
         var ink = color ?? PdfColor.HighlightYellow;
         var id = Guid.NewGuid().ToString("D");
-        var contents = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        var normalizedNewAreas = MergeLineRects(visualAreas);
+        var newText = string.IsNullOrWhiteSpace(text) ? string.Empty : text.Trim();
+
+        IReadOnlyList<VisualRect> finalQuads = normalizedNewAreas;
+        var finalText = newText;
 
         var updated = Edit(pdf, pageIndex, (document, page) =>
         {
+            var existingHighlights = ReadPageHighlightsWithAnnotIndex(page);
+            var absorbed = FindOverlappingHighlights(existingHighlights, normalizedNewAreas);
+
+            if (absorbed.Count > 0)
+            {
+                var allQuads = new List<VisualRect>(normalizedNewAreas);
+                foreach (var entry in absorbed)
+                    allQuads.AddRange(entry.Annotation.Quads);
+
+                finalQuads = MergeLineRects(allQuads);
+
+                var orderedTexts = absorbed
+                    .Select(e => (Top: e.Annotation.Top, Left: e.Annotation.Left, Text: e.Annotation.Text))
+                    .Append((Top: normalizedNewAreas.Min(r => r.Top), Left: normalizedNewAreas.Min(r => r.Left), Text: newText))
+                    .OrderBy(t => t.Top)
+                    .ThenBy(t => t.Left)
+                    .Select(t => t.Text)
+                    .ToList();
+                finalText = MergeHighlightTexts(orderedTexts);
+
+                var annots = page.Elements.GetArray("/Annots");
+                if (annots is not null)
+                {
+                    foreach (var entry in absorbed.OrderByDescending(e => e.AnnotIndex))
+                        annots.Elements.RemoveAt(entry.AnnotIndex);
+                }
+            }
+
             var geom = PageGeometry.From(page);
-            var pdfAreas = visualAreas
+            var pdfAreas = finalQuads
                 .Select(a => geom.VisualToPdfRect(a.Left, a.Top, a.Width, a.Height))
                 .ToArray();
             var bounds = new PdfRect(
@@ -293,24 +326,177 @@ public static class PdfAnnotations
                 pdfAreas.Max(a => a.Right),
                 pdfAreas.Max(a => a.Top));
 
+            var contents = string.IsNullOrWhiteSpace(finalText) ? null : finalText;
             var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents, id);
             ApplyHighlightQuadsAndAppearance(document, annotation, bounds, pdfAreas, ink);
         });
 
-        var minLeft = visualAreas.Min(a => a.Left);
-        var minTop = visualAreas.Min(a => a.Top);
-        var maxRight = visualAreas.Max(a => a.Right);
-        var maxBottom = visualAreas.Max(a => a.Bottom);
+        var minLeft = finalQuads.Min(a => a.Left);
+        var minTop = finalQuads.Min(a => a.Top);
+        var maxRight = finalQuads.Max(a => a.Right);
+        var maxBottom = finalQuads.Max(a => a.Bottom);
         var created = new HighlightAnnotation(
             id,
-            visualAreas.ToArray(),
+            finalQuads,
             minLeft,
             minTop,
             maxRight - minLeft,
             maxBottom - minTop,
-            contents ?? string.Empty,
+            finalText,
             ink);
         return (updated, created);
+    }
+
+    /// <summary>
+    /// Agrupa retângulos da mesma linha de texto e une segmentos adjacentes ou sobrepostos
+    /// em faixas contínuas com altura uniforme.
+    /// </summary>
+    internal static IReadOnlyList<VisualRect> MergeLineRects(IReadOnlyList<VisualRect> rects)
+    {
+        if (rects.Count <= 1)
+            return rects;
+
+        var sorted = rects
+            .Where(r => r.Width > 0 && r.Height > 0)
+            .OrderBy(r => r.Top)
+            .ThenBy(r => r.Left)
+            .ToList();
+        if (sorted.Count <= 1)
+            return sorted;
+
+        var lines = new List<(double Top, double Bottom, List<VisualRect> Items)>();
+        foreach (var rect in sorted)
+        {
+            var matched = -1;
+            var rectCenter = (rect.Top + rect.Bottom) * 0.5;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                var lineHeight = line.Bottom - line.Top;
+                var minHeight = Math.Min(lineHeight, rect.Height);
+                var overlapY = Math.Min(line.Bottom, rect.Bottom) - Math.Max(line.Top, rect.Top);
+                var lineCenter = (line.Top + line.Bottom) * 0.5;
+                if (overlapY >= minHeight * 0.25 || Math.Abs(lineCenter - rectCenter) <= minHeight * 0.5)
+                {
+                    matched = i;
+                    break;
+                }
+            }
+
+            if (matched >= 0)
+            {
+                var line = lines[matched];
+                line.Items.Add(rect);
+                lines[matched] = (Math.Min(line.Top, rect.Top), Math.Max(line.Bottom, rect.Bottom), line.Items);
+            }
+            else
+            {
+                lines.Add((rect.Top, rect.Bottom, new List<VisualRect> { rect }));
+            }
+        }
+
+        var merged = new List<VisualRect>(lines.Count);
+        foreach (var (lineTop, lineBottom, items) in lines)
+        {
+            var lineHeight = lineBottom - lineTop;
+            var maxGap = Math.Max(4.0, lineHeight * 2.0);
+            items.Sort((a, b) => a.Left.CompareTo(b.Left));
+
+            var current = new VisualRect(items[0].Left, lineTop, items[0].Right, lineBottom);
+            for (var i = 1; i < items.Count; i++)
+            {
+                var next = items[i];
+                if (next.Left <= current.Right + maxGap)
+                {
+                    current = new VisualRect(current.Left, lineTop, Math.Max(current.Right, next.Right), lineBottom);
+                }
+                else
+                {
+                    merged.Add(current);
+                    current = new VisualRect(next.Left, lineTop, next.Right, lineBottom);
+                }
+            }
+
+            merged.Add(current);
+        }
+
+        return merged;
+    }
+
+    private static List<(int AnnotIndex, HighlightAnnotation Annotation)> FindOverlappingHighlights(
+        List<(int AnnotIndex, HighlightAnnotation Annotation)> existing,
+        IReadOnlyList<VisualRect> newAreas)
+    {
+        var absorbed = new List<(int AnnotIndex, HighlightAnnotation Annotation)>();
+        var pool = new List<VisualRect>(newAreas);
+
+        bool added;
+        do
+        {
+            added = false;
+            foreach (var entry in existing)
+            {
+                if (absorbed.Contains(entry)) continue;
+                if (entry.Annotation.Quads.Any(q => pool.Any(p => RectsOverlap(q, p))))
+                {
+                    absorbed.Add(entry);
+                    pool.AddRange(entry.Annotation.Quads);
+                    added = true;
+                }
+            }
+        }
+        while (added);
+
+        return absorbed;
+    }
+
+    private static bool RectsOverlap(VisualRect a, VisualRect b)
+    {
+        var overlapX = Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left);
+        var overlapY = Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top);
+        return overlapX > -1.0 && overlapY > Math.Min(a.Height, b.Height) * 0.2;
+    }
+
+    private static string MergeHighlightTexts(IReadOnlyList<string> texts)
+    {
+        var cleaned = texts
+            .Select(t => t.Trim())
+            .Where(t => t.Length > 0)
+            .ToList();
+        if (cleaned.Count == 0)
+            return string.Empty;
+
+        var result = cleaned[0];
+        for (var i = 1; i < cleaned.Count; i++)
+        {
+            var next = cleaned[i];
+            if (result.Contains(next, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (next.Contains(result, StringComparison.OrdinalIgnoreCase))
+            {
+                result = next;
+                continue;
+            }
+
+            var overlap = FindSuffixPrefixOverlap(result, next);
+            if (overlap >= 3)
+                result += next[overlap..];
+            else
+                result = $"{result} {next}";
+        }
+
+        return result;
+    }
+
+    private static int FindSuffixPrefixOverlap(string a, string b)
+    {
+        var max = Math.Min(a.Length, b.Length);
+        for (var len = max; len >= 3; len--)
+        {
+            if (a.EndsWith(b[..len], StringComparison.OrdinalIgnoreCase))
+                return len;
+        }
+        return 0;
     }
 
     /// <summary>Lista as anotações <c>/Highlight</c> da página <paramref name="pageIndex"/> em coordenadas visuais.</summary>
@@ -523,13 +709,16 @@ public static class PdfAnnotations
     }
 
     private static IReadOnlyList<HighlightAnnotation> ReadPageHighlights(PdfPage page)
+        => ReadPageHighlightsWithAnnotIndex(page).Select(e => e.Annotation).ToArray();
+
+    private static List<(int AnnotIndex, HighlightAnnotation Annotation)> ReadPageHighlightsWithAnnotIndex(PdfPage page)
     {
         var annots = page.Elements.GetArray("/Annots");
         if (annots is null || annots.Elements.Count == 0)
-            return Array.Empty<HighlightAnnotation>();
+            return new List<(int AnnotIndex, HighlightAnnotation Annotation)>();
 
         var geom = PageGeometry.From(page);
-        var result = new List<HighlightAnnotation>();
+        var result = new List<(int AnnotIndex, HighlightAnnotation Annotation)>();
         for (var i = 0; i < annots.Elements.Count; i++)
         {
             var dict = ResolveDictionary(annots.Elements[i]);
@@ -561,8 +750,9 @@ public static class PdfAnnotations
             var id = string.IsNullOrWhiteSpace(nm) ? $"{FallbackIdPrefix}{i}" : nm;
             var text = dict.Elements.GetString("/Contents") ?? "";
             var color = ReadColorEntry(dict) ?? PdfColor.HighlightYellow;
-            result.Add(new HighlightAnnotation(
-                id, quads, minLeft, minTop, maxRight - minLeft, maxBottom - minTop, text, color));
+            var annotation = new HighlightAnnotation(
+                id, quads, minLeft, minTop, maxRight - minLeft, maxBottom - minTop, text, color);
+            result.Add((i, annotation));
         }
 
         return result;
