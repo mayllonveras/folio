@@ -199,8 +199,8 @@ public sealed class PdfAnnotationsTests
         var fonts = new PdfDictionary(document);
         fonts.Elements.SetReference("/F1", font);
         page.Resources.Elements["/Font"] = fonts;
-        page.Contents.CreateSingleContent().CreateStream(System.Text.Encoding.ASCII.GetBytes(
-            $"BT /F1 16 Tf 74 {(top - 78).ToString(System.Globalization.CultureInfo.InvariantCulture)} Td (Texto original da pagina, sob o destaque) Tj ET"));
+        page.Contents.CreateSingleContent().Stream!.Value = System.Text.Encoding.ASCII.GetBytes(
+            $"BT /F1 16 Tf 74 {(top - 78).ToString(System.Globalization.CultureInfo.InvariantCulture)} Td (Texto original da pagina, sob o destaque) Tj ET");
         using var stream = new MemoryStream();
         document.Save(stream, closeStream: false);
 
