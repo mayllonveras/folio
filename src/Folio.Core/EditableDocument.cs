@@ -20,6 +20,7 @@ public sealed class EditableDocument : IDisposable
     private byte[] _bytes;
     private PdfRenderer? _renderer;
     private string? _filePath;
+    private long _revision;
     private bool _hasUnsavedChanges;
     private bool _disposed;
 
@@ -48,13 +49,19 @@ public sealed class EditableDocument : IDisposable
     /// </summary>
     public event EventHandler<DocumentChangedEventArgs>? Changed;
 
+    /// <summary>
+    /// Disparado após o documento ser gravado em disco (<see cref="Save"/>, <see cref="SaveAs"/> e versões
+    /// assíncronas) ou marcado como salvo (<see cref="MarkSaved"/>).
+    /// </summary>
+    public event EventHandler? Saved;
+
     /// <summary>Caminho de origem no disco, ou <c>null</c> se o documento foi aberto só a partir de bytes.</summary>
     public string? FilePath
     {
         get { lock (_stateLock) return _filePath; }
     }
 
-    /// <summary>Indica se houve edições desde a abertura ou desde a última chamada a <see cref="MarkSaved"/>.</summary>
+    /// <summary>Indica se houve edições desde a abertura ou desde a última gravação.</summary>
     public bool HasUnsavedChanges
     {
         get { lock (_stateLock) return _hasUnsavedChanges; }
@@ -137,6 +144,34 @@ public sealed class EditableDocument : IDisposable
         return PdfRenderer.OpenPinned(bytes);
     }
 
+    /// <summary>
+    /// Grava o estado atual de forma atômica no próprio <see cref="FilePath"/>.
+    /// Lança <see cref="InvalidOperationException"/> se o documento não tiver caminho, ou
+    /// <see cref="PdfSaveException"/> em caso de falha de disco (sem perder as edições em memória).
+    /// </summary>
+    public void Save() => SaveCore(targetPath: null);
+
+    /// <summary>Versão assíncrona de <see cref="Save"/>: grava em segundo plano e dispara <see cref="Saved"/> no contexto do chamador.</summary>
+    public Task SaveAsync(CancellationToken cancellationToken = default)
+        => SaveCoreAsync(targetPath: null, cancellationToken);
+
+    /// <summary>
+    /// Grava o estado atual de forma atômica em <paramref name="path"/> e passa a apontar <see cref="FilePath"/>
+    /// para esse caminho, sem alterar o arquivo anterior. Lança <see cref="PdfSaveException"/> em caso de falha.
+    /// </summary>
+    public void SaveAs(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        SaveCore(targetPath: path);
+    }
+
+    /// <summary>Versão assíncrona de <see cref="SaveAs"/>: grava em segundo plano e dispara <see cref="Saved"/> no contexto do chamador.</summary>
+    public Task SaveAsAsync(string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return SaveCoreAsync(targetPath: path, cancellationToken);
+    }
+
     /// <summary>Marca o estado atual como salvo e opcionalmente atualiza <see cref="FilePath"/> (por exemplo, após Salvar como).</summary>
     public void MarkSaved(string? newFilePath = null)
     {
@@ -147,6 +182,55 @@ public sealed class EditableDocument : IDisposable
             if (newFilePath is not null)
                 _filePath = newFilePath;
         }
+
+        Saved?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void SaveCore(string? targetPath)
+    {
+        var (bytes, revision, destination) = CaptureSaveSnapshot(targetPath);
+        AtomicFileWriter.Write(destination, bytes);
+        CommitSaved(revision, targetPath);
+    }
+
+    private async Task SaveCoreAsync(string? targetPath, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var (bytes, revision, destination) = CaptureSaveSnapshot(targetPath);
+        await Task.Run(() => AtomicFileWriter.Write(destination, bytes), cancellationToken);
+        CommitSaved(revision, targetPath);
+    }
+
+    private (byte[] Bytes, long Revision, string Destination) CaptureSaveSnapshot(string? targetPath)
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var destination = targetPath ?? _filePath;
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                throw new InvalidOperationException(
+                    "O documento ainda não tem um caminho de arquivo. Use SaveAs para escolher onde salvar.");
+            }
+
+            return (_bytes, _revision, destination);
+        }
+    }
+
+    private void CommitSaved(long savedRevision, string? newFilePath)
+    {
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (newFilePath is not null)
+                _filePath = newFilePath;
+
+            // Só limpa o indicador se nenhuma edição nova tiver entrado enquanto gravávamos no disco.
+            if (_revision == savedRevision)
+                _hasUnsavedChanges = false;
+        }
+
+        Saved?.Invoke(this, EventArgs.Empty);
     }
 
     // ---- Operações de página integradas ----
@@ -410,6 +494,7 @@ public sealed class EditableDocument : IDisposable
             var oldRenderer = _renderer!;
             _bytes = pinnedBytes;
             _renderer = newRenderer;
+            _revision++;
             if (markUnsaved)
                 _hasUnsavedChanges = true;
             return oldRenderer;

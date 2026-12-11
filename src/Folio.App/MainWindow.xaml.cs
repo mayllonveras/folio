@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -12,6 +12,8 @@ namespace Folio.App;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel = new();
+    private bool _allowClose;
+    private bool _isClosingPromptActive;
 
     public MainWindow()
     {
@@ -19,11 +21,15 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         _viewModel.FilePicker = PickFile;
+        _viewModel.SaveFilePicker = PickSaveFile;
+        _viewModel.UnsavedChangesPrompt = ConfirmUnsavedChanges;
         _viewModel.ErrorOccurred += ShowError;
         _viewModel.ScrollToOffsetRequested += OnScrollToOffsetRequested;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
         AddKeyBinding(_viewModel.OpenCommand, Key.O);
+        AddKeyBinding(_viewModel.SaveCommand, Key.S);
+        AddKeyBinding(_viewModel.SaveAsCommand, Key.S, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.OemPlus);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.Add);
         AddKeyBinding(_viewModel.ZoomOutCommand, Key.OemMinus);
@@ -37,8 +43,8 @@ public partial class MainWindow : Window
         Closed += (_, _) => _viewModel.Dispose();
     }
 
-    private void AddKeyBinding(ICommand command, Key key)
-        => InputBindings.Add(new KeyBinding(command, key, ModifierKeys.Control));
+    private void AddKeyBinding(ICommand command, Key key, ModifierKeys modifiers = ModifierKeys.Control)
+        => InputBindings.Add(new KeyBinding(command, key, modifiers));
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -48,6 +54,32 @@ public partial class MainWindow : Window
         var path = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(File.Exists);
         if (path is not null)
             await _viewModel.OpenAsync(path);
+    }
+
+    protected override async void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (_allowClose) return;
+
+        if (!_viewModel.HasUnsavedChanges && !_viewModel.IsBusy) return;
+
+        // Cancela o fechamento síncrono para poder confirmar e salvar em segundo plano sem travar a janela.
+        e.Cancel = true;
+        if (_isClosingPromptActive || _viewModel.IsBusy) return;
+
+        _isClosingPromptActive = true;
+        try
+        {
+            if (await _viewModel.ConfirmCloseAsync())
+            {
+                _allowClose = true;
+                Close();
+            }
+        }
+        finally
+        {
+            _isClosingPromptActive = false;
+        }
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -69,6 +101,31 @@ public partial class MainWindow : Window
 
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
+
+    private string? PickSaveFile(string? currentPath)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Salvar como",
+            Filter = "Documentos PDF (*.pdf)|*.pdf|Todos os arquivos (*.*)|*.*",
+            DefaultExt = ".pdf",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+
+        if (!string.IsNullOrEmpty(currentPath))
+        {
+            var directory = Path.GetDirectoryName(currentPath);
+            if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
+                dialog.InitialDirectory = directory;
+            dialog.FileName = Path.GetFileName(currentPath);
+        }
+
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    private UnsavedChangesChoice ConfirmUnsavedChanges(string documentName)
+        => UnsavedChangesDialog.Show(this, documentName);
 
     private void ShowError(string message)
         => MessageBox.Show(this, message, "Folio", MessageBoxButton.OK, MessageBoxImage.Error);

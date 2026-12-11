@@ -8,6 +8,14 @@ using Folio.Core;
 
 namespace Folio.App.ViewModels;
 
+/// <summary>Escolha do usuário ao fechar ou trocar um documento com alterações pendentes.</summary>
+public enum UnsavedChangesChoice
+{
+    Save,
+    Discard,
+    Cancel,
+}
+
 /// <summary>
 /// Estado da janela principal: documento aberto, lista de páginas, zoom e página atual.
 /// Não conhece controles WPF: a janela informa o tamanho da área visível e a rolagem
@@ -46,13 +54,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     private bool _skipNextCurrentPageUpdate;
     private bool _pendingInitialFit;
     private bool _showSidebar = true;
-    private bool _isOpening;
+    private bool _isBusy;
     private int _activeFirst = -1;
     private int _activeLast = -2;
 
     public MainViewModel()
     {
-        OpenCommand = new RelayCommand(() => _ = OpenFromPickerAsync(), () => !_isOpening);
+        OpenCommand = new RelayCommand(() => _ = OpenFromPickerAsync(), () => !_isBusy);
+        SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => HasDocument && !_isBusy);
+        SaveAsCommand = new RelayCommand(() => _ = SaveAsAsync(), () => HasDocument && !_isBusy);
         ZoomInCommand = new RelayCommand(ZoomIn, () => HasDocument);
         ZoomOutCommand = new RelayCommand(ZoomOut, () => HasDocument);
         ActualSizeCommand = new RelayCommand(() => SetZoom(1.0), () => HasDocument);
@@ -62,6 +72,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     // ---- Comandos e ganchos da janela ----
 
     public ICommand OpenCommand { get; }
+    public ICommand SaveCommand { get; }
+    public ICommand SaveAsCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
     public ICommand ActualSizeCommand { get; }
@@ -69,6 +81,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     /// <summary>Mostra o diálogo de abrir arquivo e devolve o caminho escolhido (ou null se cancelou).</summary>
     public Func<string?>? FilePicker { get; set; }
+
+    /// <summary>Mostra o diálogo "Salvar como…" sugerindo o caminho atual e devolve o caminho escolhido (ou null se cancelou).</summary>
+    public Func<string?, string?>? SaveFilePicker { get; set; }
+
+    /// <summary>Pergunta ao usuário o que fazer com alterações pendentes (recebe o nome exibido do documento).</summary>
+    public Func<string, UnsavedChangesChoice>? UnsavedChangesPrompt { get; set; }
 
     /// <summary>Pede à janela para mostrar uma mensagem de erro.</summary>
     public event Action<string>? ErrorOccurred;
@@ -104,9 +122,18 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     public bool HasUnsavedChanges => _document?.HasUnsavedChanges ?? false;
 
-    public string Title => _document is null
-        ? "Folio"
-        : $"{(_filePath is null ? "Sem título" : Path.GetFileName(_filePath))} — Folio";
+    public bool IsBusy => _isBusy;
+
+    public string Title
+    {
+        get
+        {
+            if (_document is null) return "Folio";
+            return HasUnsavedChanges ? $"• {DocumentDisplayName} — Folio" : $"{DocumentDisplayName} — Folio";
+        }
+    }
+
+    private string DocumentDisplayName => _filePath is null ? "Sem título" : Path.GetFileName(_filePath);
 
     public double Zoom => _zoom;
 
@@ -190,24 +217,31 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             ? images.RenderAsync(pageIndex, scale, cancellationToken)
             : Task.FromException<BitmapSource>(new ObjectDisposedException(nameof(PageImageRenderer)));
 
-    // ---- Abrir ----
+    // ---- Abrir e salvar ----
 
     private async Task OpenFromPickerAsync()
     {
+        if (_isBusy) return;
         var path = FilePicker?.Invoke();
         if (path is not null)
             await OpenAsync(path);
     }
 
-    /// <summary>Abre o PDF. Em caso de erro, mantém o documento atual e avisa via <see cref="ErrorOccurred"/>.</summary>
+    /// <summary>
+    /// Abre o PDF. Se o documento atual tiver alterações não salvas, pergunta antes o que fazer.
+    /// Em caso de erro ou cancelamento, mantém o documento atual intacto e avisa via <see cref="ErrorOccurred"/>.
+    /// </summary>
     public async Task OpenAsync(string path)
     {
-        if (_isOpening) return;
-        _isOpening = true;
+        if (_isBusy) return;
+        _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
 
         try
         {
+            if (!await EnsureUnsavedChangesHandledCoreAsync())
+                return;
+
             EditableDocument document;
             try
             {
@@ -225,9 +259,120 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
         finally
         {
-            _isOpening = false;
+            _isBusy = false;
             CommandManager.InvalidateRequerySuggested();
         }
+    }
+
+    /// <summary>
+    /// Grava o documento atual no próprio caminho (ou abre "Salvar como…" se ainda não tiver caminho).
+    /// Devolve <c>true</c> se salvou; <c>false</c> se cancelou ou falhou (avisando via <see cref="ErrorOccurred"/>).
+    /// </summary>
+    public async Task<bool> SaveAsync()
+    {
+        if (_isBusy || _document is null) return false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await SaveCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Abre "Salvar como…", grava no novo caminho sem alterar o original e passa a apontar para ele.
+    /// Devolve <c>true</c> se salvou; <c>false</c> se cancelou ou falhou.
+    /// </summary>
+    public async Task<bool> SaveAsAsync()
+    {
+        if (_isBusy || _document is null) return false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await SaveAsCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Chamado antes de fechar a janela: se houver alterações pendentes, pergunta Salvar / Não salvar / Cancelar.
+    /// Devolve <c>true</c> quando é seguro fechar a janela.
+    /// </summary>
+    public async Task<bool> ConfirmCloseAsync()
+    {
+        if (_isBusy) return false;
+        if (!HasUnsavedChanges) return true;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await EnsureUnsavedChangesHandledCoreAsync();
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private async Task<bool> SaveCoreAsync()
+    {
+        if (_document is null) return false;
+        if (string.IsNullOrWhiteSpace(_document.FilePath))
+            return await SaveAsCoreAsync();
+
+        return await TryWriteAsync(_document.FilePath, () => _document.SaveAsync());
+    }
+
+    private async Task<bool> SaveAsCoreAsync()
+    {
+        if (_document is null) return false;
+
+        var path = SaveFilePicker?.Invoke(_document.FilePath);
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        return await TryWriteAsync(path, () => _document.SaveAsAsync(path));
+    }
+
+    private async Task<bool> TryWriteAsync(string targetPath, Func<Task> write)
+    {
+        try
+        {
+            await write();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // PdfSaveException já traz uma mensagem em português; qualquer outra coisa é inesperada.
+            var reason = ex is PdfSaveException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível salvar \"{Path.GetFileName(targetPath)}\".\n\n{reason}");
+            return false;
+        }
+    }
+
+    private async Task<bool> EnsureUnsavedChangesHandledCoreAsync()
+    {
+        if (!HasUnsavedChanges) return true;
+
+        var choice = UnsavedChangesPrompt?.Invoke(DocumentDisplayName) ?? UnsavedChangesChoice.Cancel;
+        return choice switch
+        {
+            UnsavedChangesChoice.Save => await SaveCoreAsync(),
+            UnsavedChangesChoice.Discard => true,
+            _ => false,
+        };
     }
 
     /// <summary>Anexa um <see cref="EditableDocument"/> já aberto em memória (passa a ser dono do seu ciclo de vida).</summary>
@@ -240,6 +385,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
         _document = document;
         _document.Changed += OnDocumentChanged;
+        _document.Saved += OnDocumentSaved;
         _images = new PageImageRenderer(document);
 
         var pages = document.PageSizes.Select((size, i) => new PageViewModel(i, size, this)).ToList();
@@ -271,6 +417,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         Raise(nameof(ZoomText));
         Raise(nameof(CurrentPageIndex));
         Raise(nameof(PageIndicator));
+        CommandManager.InvalidateRequerySuggested();
 
         ScrollToOffsetRequested?.Invoke(0, CenteredHorizontalOffset());
         if (!_pendingInitialFit)
@@ -283,6 +430,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     {
         if (!ReferenceEquals(sender, _document)) return;
         ApplyDocumentChange(e.Change);
+    }
+
+    private void OnDocumentSaved(object? sender, EventArgs e)
+    {
+        if (_document is null || !ReferenceEquals(sender, _document)) return;
+        FilePath = _document.FilePath;
+        Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(Title));
+        CommandManager.InvalidateRequerySuggested();
     }
 
     private void ApplyDocumentChange(DocumentChange change)
@@ -359,8 +515,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
 
         Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(Title));
         Raise(nameof(CurrentPageIndex));
         Raise(nameof(PageIndicator));
+        CommandManager.InvalidateRequerySuggested();
 
         SyncVisiblePages(force: true);
 
@@ -617,7 +775,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     private void CloseDocument()
     {
         if (_document is not null)
+        {
             _document.Changed -= OnDocumentChanged;
+            _document.Saved -= OnDocumentSaved;
+        }
 
         foreach (var page in _pages)
             page.Shutdown();

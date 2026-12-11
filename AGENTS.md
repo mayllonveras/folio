@@ -100,7 +100,7 @@ dotnet run --project src/Folio.App -- caminho\arquivo.pdf
 
 ### Atalhos
 
-Ctrl+O abrir · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
+Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
 Home/End primeira/última página · PageUp/PageDown rolar · arrastar um PDF para a janela abre.
 
 ## Arquitetura e boas práticas
@@ -114,6 +114,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Para… | Arquivos, nesta ordem | Testes |
 | --- | --- | --- |
 | Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`/`PdfOperations`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
+| Salvar, Salvar como, confirmação ao fechar/trocar | `AtomicFileWriter`, `PdfSaveException`, `EditableDocument` → `MainViewModel` → `MainWindow.xaml.cs`, `UnsavedChangesDialog` | `DocumentSaveTests`, `MainViewModelSavingTests` |
 | Zoom, rolagem, páginas visíveis | `MainViewModel` (cálculos) e `MainWindow.xaml.cs` (só o que é visual) | `MainViewModelEditingTests`; ver #41 |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
 | Anotações (destaque, texto) | `PdfAnnotations` (coordenadas em pontos do PDF, origem embaixo à esquerda) | `PdfAnnotationsTests` |
