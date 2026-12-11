@@ -1,3 +1,4 @@
 - [Nome do projeto: Folio](projeto-nome-folio.md) — nome escolhido, escopo e repositório
 - [Regras em AGENTS.md](regras-em-agents-md.md) — regras só no AGENTS.md, memória compartilhada no repo
+- [Renderização PDFium](renderizacao-pdfium.md) — PDFium direto, não o leitor do Docnet (derrubava o processo); thread única e buffer fixo
 - [Stack](stack-proposta.md) — WPF + PDFium + PDFsharp fixado em 6.2.4 (MIT; 6.5+ é AGPL), WPF aguardando confirmação

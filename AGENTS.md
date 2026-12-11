@@ -21,10 +21,16 @@ do macOS para PDF. Escopo inicial:
 > ou WinUI 3. Quando decidido, registre em `.agents/memory/` e atualize esta seção.
 
 - C# / .NET 8, WPF. Solução `Folio.sln`:
-  - `src/Folio.App`: interface WPF;
-  - `src/Folio.Core`: operações de PDF (remover, inserir em branco, inserir de outro PDF), sem UI;
+  - `src/Folio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
+    zoom e a página atual; `PageViewModel` renderiza a imagem e a miniatura sob demanda;
+    `PageImageRenderer` renderiza fora da thread da interface;
+  - `src/Folio.Core`: sem UI. `PdfOperations` (remover, inserir em branco, inserir de outro PDF) e
+    `PdfRenderer` (abrir e renderizar com o PDFium);
   - `tests/Folio.Core.Tests`: testes xUnit do Core.
-- Exibição de PDF: PDFium (ainda não adicionado).
+- Exibição de PDF: **PDFium chamado direto por `DllImport`** (`PdfiumNative.cs`). O pacote `Docnet.Core`
+  é usado apenas para trazer o `pdfium.dll`. **Não use o `DocLib`/`IDocReader` do Docnet**: ao fechar um
+  documento ele derrubava o processo com `AccessViolationException` em `FPDF_ExitFormFillEnvironment`
+  (5 a 18 de cada 20 execuções da suíte), e a causa dentro do Docnet nunca foi isolada.
 - Manipulação de páginas: **PDFsharp fixado em `6.2.4` (MIT)**. **Não atualize** para
   6.5.0 ou 7.x: a partir da 6.5.0 a licença é AGPL-3.0 e a biblioteca falha em tempo de
   execução com `PdfSharpLicenseException`.
@@ -37,8 +43,28 @@ O .NET SDK pode não estar no PATH da sessão; se preciso, use `$env:PATH += ";C
 ```powershell
 dotnet build Folio.sln
 dotnet test Folio.sln
-dotnet run --project src/Folio.App
+dotnet run --project src/Folio.App -- caminho\arquivo.pdf
 ```
+
+### Armadilhas conhecidas
+
+- **PDFium só na thread dedicada.** Toda chamada nativa passa por `PdfiumThread.Run(...)`. O PDFium não é
+  thread-safe, e abrir/fechar documentos em threads diferentes corrompia memória.
+- **O buffer do PDF precisa ficar fixo** enquanto o documento estiver aberto: é alocado com
+  `GC.AllocateUninitializedArray(..., pinned: true)`. Não troque por `File.ReadAllBytes`.
+- **O resumo do `dotnet test` engana quando o processo de testes cai.** Uma execução abortada ainda imprime
+  "Aprovado: N". Procure por "anulada", "AccessViolation" ou "Fatal error" na saída completa antes de
+  concluir que passou. Para provar estabilidade, rode a suíte várias vezes (ex.: 30) e conte as quedas.
+- **Verificação visual da interface:** abra o app com um PDF, traga a janela para frente e capture a tela
+  (`Graphics.CopyFromScreen` com o processo marcado como DPI-aware). Teclas via `SendKeys`; cliques via
+  `mouse_event`. Esta máquina usa escala de 200%: os pixels da captura são o dobro das unidades do WPF.
+- **Limitações conhecidas:** a lista de páginas não é virtualizada (3000 páginas usam ~360 MB ao abrir e chegam
+  a ~680 MB navegando); PDFs protegidos por senha ainda não abrem (mostra mensagem clara).
+
+### Atalhos
+
+Ctrl+O abrir · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
+Home/End primeira/última página · PageUp/PageDown rolar · arrastar um PDF para a janela abre.
 
 ## Idioma
 

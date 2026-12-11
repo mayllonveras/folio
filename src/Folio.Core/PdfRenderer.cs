@@ -1,0 +1,222 @@
+using System.Runtime.InteropServices;
+
+namespace Folio.Core;
+
+/// <summary>Tamanho de uma página em pontos (1 ponto = 1/72 de polegada), já considerando a rotação.</summary>
+public readonly record struct PdfPageSize(double Width, double Height);
+
+/// <summary>Página renderizada: pixels BGRA (4 bytes por pixel, linhas sem preenchimento extra).</summary>
+public sealed record RenderedPage(int PixelWidth, int PixelHeight, byte[] Bgra)
+{
+    public int Stride => PixelWidth * 4;
+}
+
+/// <summary>
+/// Renderiza páginas de um PDF com o PDFium. Não depende de WPF.
+/// Todas as chamadas nativas, de qualquer instância, rodam numa única thread dedicada
+/// (<see cref="PdfiumThread"/>); os métodos podem ser chamados de qualquer thread e bloqueiam até terminar.
+/// O conteúdo do arquivo é lido para a memória ao abrir, então o arquivo não fica bloqueado.
+/// </summary>
+public sealed class PdfRenderer : IDisposable
+{
+    /// <summary>Limite de pixels por página renderizada; acima disso a escala é reduzida.</summary>
+    public const long MaxPixels = 36_000_000;
+
+    // O PDFium lê direto deste buffer durante toda a vida do documento, então ele não pode mudar de endereço:
+    // é alocado no heap de objetos fixados (ver Open).
+    private readonly byte[] _bytes;
+
+    // Só acessados na thread do PDFium.
+    private IntPtr _document;
+    private bool _disposed;
+
+    private PdfRenderer(byte[] bytes, IntPtr document, IReadOnlyList<PdfPageSize> pageSizes)
+    {
+        _bytes = bytes;
+        _document = document;
+        PageSizes = pageSizes;
+    }
+
+    /// <summary>Número de páginas.</summary>
+    public int PageCount => PageSizes.Count;
+
+    /// <summary>Tamanho de cada página em pontos.</summary>
+    public IReadOnlyList<PdfPageSize> PageSizes { get; }
+
+    /// <summary>Abre o PDF. Lança <see cref="PdfOpenException"/>, com mensagem em português, se não for possível.</summary>
+    public static PdfRenderer Open(string path)
+    {
+        byte[] bytes;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+            // Heap de objetos fixados: o array nunca muda de endereço enquanto o PDFium o usa.
+            bytes = GC.AllocateUninitializedArray<byte>(checked((int)stream.Length), pinned: true);
+            stream.ReadExactly(bytes);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new PdfOpenException(PdfOpenFailure.Unreadable, "O arquivo não foi encontrado.", ex);
+        }
+        catch (OverflowException ex)
+        {
+            throw new PdfOpenException(PdfOpenFailure.Unreadable, "O arquivo é grande demais para ser aberto.", ex);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new PdfOpenException(PdfOpenFailure.Unreadable, $"Não foi possível ler o arquivo: {ex.Message}", ex);
+        }
+
+        if (bytes.Length == 0)
+            throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
+
+        var (document, sizes) = PdfiumThread.Run(() => LoadDocument(bytes));
+        return new PdfRenderer(bytes, document, sizes);
+    }
+
+    /// <summary>
+    /// Renderiza a página <paramref name="pageIndex"/> (a partir de zero) com
+    /// <paramref name="scale"/> pixels por ponto (1.0 = 72 dpi). O fundo sai branco e opaco.
+    /// </summary>
+    public RenderedPage Render(int pageIndex, double scale)
+    {
+        if (pageIndex < 0 || pageIndex >= PageCount)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {PageCount - 1}).");
+        if (!(scale > 0) || double.IsInfinity(scale))
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "A escala deve ser positiva.");
+
+        scale = ClampScale(pageIndex, scale);
+        var size = PageSizes[pageIndex];
+        var width = Math.Max(1, (int)Math.Round(size.Width * scale));
+        var height = Math.Max(1, (int)Math.Round(size.Height * scale));
+
+        return PdfiumThread.Run(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            var page = PdfiumNative.FPDF_LoadPage(_document, pageIndex);
+            if (page == IntPtr.Zero)
+                throw new InvalidOperationException($"Não foi possível carregar a página {pageIndex + 1}.");
+
+            try
+            {
+                var bitmap = PdfiumNative.FPDFBitmap_Create(width, height, alpha: 0);
+                if (bitmap == IntPtr.Zero)
+                    throw new OutOfMemoryException($"Sem memória para renderizar a página {pageIndex + 1}.");
+
+                try
+                {
+                    PdfiumNative.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF); // fundo branco opaco
+                    PdfiumNative.FPDF_RenderPageBitmap(
+                        bitmap, page, 0, 0, width, height, rotate: 0,
+                        flags: PdfiumNative.RenderAnnotations | PdfiumNative.RenderLcdText);
+
+                    return new RenderedPage(width, height, CopyPixels(bitmap, width, height));
+                }
+                finally
+                {
+                    PdfiumNative.FPDFBitmap_Destroy(bitmap);
+                }
+            }
+            finally
+            {
+                PdfiumNative.FPDF_ClosePage(page);
+            }
+        });
+    }
+
+    public void Dispose()
+    {
+        PdfiumThread.Run(() =>
+        {
+            if (_disposed) return;
+            _disposed = true;
+            PdfiumNative.FPDF_CloseDocument(_document);
+            _document = IntPtr.Zero;
+        });
+
+        GC.KeepAlive(_bytes); // o buffer só pode ser liberado depois de fechar o documento
+    }
+
+    // Roda na thread do PDFium.
+    private static (IntPtr Document, List<PdfPageSize> Sizes) LoadDocument(byte[] bytes)
+    {
+        PdfiumNative.EnsureInitialized();
+
+        var document = PdfiumNative.FPDF_LoadMemDocument(
+            Marshal.UnsafeAddrOfPinnedArrayElement(bytes, 0), bytes.Length, password: null);
+        if (document == IntPtr.Zero)
+            throw Describe(PdfiumNative.FPDF_GetLastError());
+
+        try
+        {
+            var count = PdfiumNative.FPDF_GetPageCount(document);
+            if (count <= 0)
+                throw new PdfOpenException(PdfOpenFailure.NoPages, "O PDF não tem páginas.");
+
+            var sizes = new List<PdfPageSize>(count);
+            for (var i = 0; i < count; i++)
+            {
+                if (PdfiumNative.FPDF_GetPageSizeByIndex(document, i, out var width, out var height) == 0
+                    || !(width > 0) || !(height > 0))
+                {
+                    throw new PdfOpenException(
+                        PdfOpenFailure.InvalidFormat, $"O PDF está corrompido: a página {i + 1} é inválida.");
+                }
+
+                sizes.Add(new PdfPageSize(width, height));
+            }
+
+            return (document, sizes);
+        }
+        catch
+        {
+            PdfiumNative.FPDF_CloseDocument(document);
+            throw;
+        }
+    }
+
+    /// <summary>Traduz o código de erro do PDFium (FPDF_ERR_*).</summary>
+    private static PdfOpenException Describe(uint errorCode) => errorCode switch
+    {
+        2 => new PdfOpenException(PdfOpenFailure.Unreadable, "O arquivo não pôde ser aberto."),
+        3 => new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo não é um PDF válido ou está corrompido."),
+        4 => new PdfOpenException(
+            PdfOpenFailure.PasswordProtected, "O PDF é protegido por senha, o que o Folio ainda não suporta."),
+        5 => new PdfOpenException(PdfOpenFailure.Unknown, "O PDF usa um tipo de proteção que o Folio não suporta."),
+        _ => new PdfOpenException(PdfOpenFailure.Unknown, $"Não foi possível abrir o PDF (erro {errorCode} do PDFium)."),
+    };
+
+    private double ClampScale(int pageIndex, double scale)
+    {
+        var size = PageSizes[pageIndex];
+        var pixels = size.Width * scale * (size.Height * scale);
+        return pixels > MaxPixels ? scale * Math.Sqrt(MaxPixels / pixels) : scale;
+    }
+
+    /// <summary>Copia os pixels do bitmap nativo para um array gerenciado, sem preenchimento no fim das linhas.</summary>
+    private static byte[] CopyPixels(IntPtr bitmap, int width, int height)
+    {
+        var source = PdfiumNative.FPDFBitmap_GetBuffer(bitmap);
+        var stride = PdfiumNative.FPDFBitmap_GetStride(bitmap);
+        var rowBytes = width * 4;
+        var pixels = new byte[rowBytes * height];
+
+        if (stride == rowBytes)
+        {
+            Marshal.Copy(source, pixels, 0, pixels.Length);
+        }
+        else
+        {
+            for (var y = 0; y < height; y++)
+                Marshal.Copy(source + y * stride, pixels, y * rowBytes, rowBytes);
+        }
+
+        // Num bitmap BGRx o quarto byte não tem significado garantido: força opaco.
+        for (var i = 3; i < pixels.Length; i += 4)
+            pixels[i] = 255;
+
+        return pixels;
+    }
+}

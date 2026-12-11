@@ -5,8 +5,8 @@ type: project
 ---
 
 Stack adotada provisoriamente em 2026-12-10, **WPF ainda sem confirmação do usuário**
-(alternativa: WinUI 3): C# / .NET 8 com **WPF**, **PDFium** para exibir páginas (ainda
-não adicionado), **PDFsharp 6.2.4 (MIT)** para remover, inserir e criar páginas em
+(alternativa: WinUI 3): C# / .NET 8 com **WPF**, **PDFium** para exibir páginas (já
+integrado, ver [[renderizacao-pdfium]]), **PDFsharp 6.2.4 (MIT)** para remover, inserir e criar páginas em
 branco. O iText foi descartado por ser AGPL.
 
 **Por quê:** WPF é mais maduro e tem mais exemplos. A versão do PDFsharp importa: a
