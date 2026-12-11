@@ -5,4 +5,4 @@
 - [Renderização PDFium](renderizacao-pdfium.md) — PDFium direto, não o leitor do Docnet (derrubava o processo); thread única e buffer fixo
 - [Stack](stack-proposta.md) — WPF confirmado pelo usuário + PDFium (render) + PDFsharp 6.2.4 (MIT, edição de páginas em memória; 6.5+ é AGPL)
 - [Arquitetura para IA](arquitetura-para-ia.md) — manter 2 camadas, sem DI/Clean Architecture; refatorações #41 a #43
-- [Abrir como software livre](abrir-como-software-livre.md) — objetivo futuro do usuário; falta licença, CONTRIBUTING, CI etc.
+- [Abrir como software livre](abrir-como-software-livre.md) — MIT desde 2026-12-11; arquivos de contribuição feitos, falta CI (#33)
