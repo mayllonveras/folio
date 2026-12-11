@@ -17,8 +17,8 @@ do macOS para PDF. Escopo inicial:
 
 ## Stack
 
-> **Pendente de confirmação do usuário:** WPF (adotado provisoriamente no esqueleto)
-> ou WinUI 3. Quando decidido, registre em `.agents/memory/` e atualize esta seção.
+> **Decidido (2026-12-10): a interface é WPF.** O usuário confirmou WPF em vez de WinUI 3. Não proponha
+> migrar para WinUI 3 sem o usuário pedir. Um tema escuro/Fluent entra pela issue #30, dentro do WPF.
 
 - C# / .NET 8, WPF. Solução `Folio.sln`:
   - `src/Folio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
