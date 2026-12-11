@@ -369,6 +369,21 @@ public sealed class EditableDocument : IDisposable
         }, markUnsaved: true, cancellationToken);
     }
 
+    /// <summary>Insere uma imagem na página <paramref name="pageIndex"/> em coordenadas visuais fora da thread chamadora.</summary>
+    public Task<DocumentChange> InsertImageAsync(
+        int pageIndex,
+        ReadOnlyMemory<byte> imageBytes,
+        double left,
+        double top,
+        double width,
+        double height,
+        CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfImages.InsertImageVisual(bytes, pageIndex, imageBytes, left, top, width, height);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
     // ---- Anotações ----
 
     /// <summary>Lista as anotações de texto livre (<c>/FreeText</c>) da página em coordenadas visuais.</summary>

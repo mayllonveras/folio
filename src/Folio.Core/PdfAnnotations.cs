@@ -492,7 +492,7 @@ public static class PdfAnnotations
     private static byte ToByte(double unit) => (byte)Math.Clamp(Math.Round(unit * 255.0), 0, 255);
 
     /// <summary>Conversão entre coordenadas visuais (superior esquerdo) e espaço da página PDF (inferior esquerdo + rotação).</summary>
-    private readonly record struct PageGeometry(double BoxLeft, double BoxBottom, double BoxRight, double BoxTop, int Rotate)
+    internal readonly record struct PageGeometry(double BoxLeft, double BoxBottom, double BoxRight, double BoxTop, int Rotate)
     {
         public static PageGeometry From(PdfPage page)
         {
@@ -534,7 +534,7 @@ public static class PdfAnnotations
     }
 
     /// <summary>Abre o PDF com o PDFsharp, aplica <paramref name="edit"/> na página e devolve os bytes gravados.</summary>
-    private static byte[] Edit(ReadOnlyMemory<byte> pdf, int pageIndex, Action<PdfDocument, PdfPage> edit)
+    internal static byte[] Edit(ReadOnlyMemory<byte> pdf, int pageIndex, Action<PdfDocument, PdfPage> edit)
     {
         using var document = PdfSharpEditor.Open(pdf, PdfDocumentOpenMode.Modify);
         if (pageIndex < 0 || pageIndex >= document.PageCount)
