@@ -218,4 +218,161 @@ public sealed class PdfAnnotationsTests
         Directory.CreateDirectory(folder);
         File.WriteAllBytes(Path.Combine(folder, "folio-anotacoes-poc.pdf"), pdf);
     }
+
+    private static int InkedVisualPixels(byte[] pdf, double left, double top, double width, double height, Func<(byte R, byte G, byte B), bool>? matches = null)
+    {
+        using var renderer = PdfRenderer.Open(pdf);
+        var page = renderer.Render(0, 1);
+        var x0 = Math.Clamp((int)Math.Floor(left), 0, page.PixelWidth);
+        var x1 = Math.Clamp((int)Math.Ceiling(left + width), 0, page.PixelWidth);
+        var y0 = Math.Clamp((int)Math.Floor(top), 0, page.PixelHeight);
+        var y1 = Math.Clamp((int)Math.Ceiling(top + height), 0, page.PixelHeight);
+        var count = 0;
+        for (var y = y0; y < y1; y++)
+            for (var x = x0; x < x1; x++)
+            {
+                var i = y * page.Stride + x * 4;
+                var pixel = (R: page.Bgra[i + 2], G: page.Bgra[i + 1], B: page.Bgra[i]);
+                if (pixel is not (255, 255, 255) && (matches is null || matches(pixel))) count++;
+            }
+
+        return count;
+    }
+
+    [Fact]
+    public void VisualFreeText_AddReadUpdateRemove_RoundTripsCoordinatesStyleAndRenderedInk()
+    {
+        var color = new PdfColor(29, 78, 216);
+        var (pdf, created) = PdfAnnotations.AddFreeTextVisual(
+            BlankPdf(pages: 2), 0, left: 30, top: 40, width: 220, text: Accented, fontSize: 14, color: color);
+
+        var list = PdfAnnotations.GetFreeTextAnnotations(pdf, 0);
+        var loaded = Assert.Single(list);
+        Assert.Equal(created.Id, loaded.Id);
+        Assert.Equal(30, loaded.Left, 2);
+        Assert.Equal(40, loaded.Top, 2);
+        Assert.Equal(220, loaded.Width, 2);
+        Assert.Equal(created.Height, loaded.Height, 2);
+        Assert.Equal(Accented, loaded.Text);
+        Assert.Equal(14, loaded.FontSize, 2);
+        Assert.Equal(color, loaded.Color);
+
+        // Confirma que a tinta azul aparece exatamente na região visual esperada.
+        Assert.True(InkedVisualPixels(pdf, loaded.Left, loaded.Top, loaded.Width, loaded.Height, p => p.B > p.R + 60) > 40);
+
+        // Atualiza posição, largura, texto, fonte e cor.
+        var red = new PdfColor(220, 38, 38);
+        var (updatedPdf, updated) = PdfAnnotations.UpdateFreeTextVisual(
+            pdf, 0, loaded.Id, left: 100, top: 180, width: 180, text: "Texto editado!", fontSize: 18, color: red);
+
+        var reloaded = Assert.Single(PdfAnnotations.GetFreeTextAnnotations(updatedPdf, 0));
+        Assert.Equal(loaded.Id, reloaded.Id);
+        Assert.Equal(100, reloaded.Left, 2);
+        Assert.Equal(180, reloaded.Top, 2);
+        Assert.Equal(180, reloaded.Width, 2);
+        Assert.Equal("Texto editado!", reloaded.Text);
+        Assert.Equal(18, reloaded.FontSize, 2);
+        Assert.Equal(red, reloaded.Color);
+
+        // A área antiga ficou branca e a nova tem tinta vermelha.
+        Assert.Equal(0, InkedVisualPixels(updatedPdf, 30, 40, 220, 40));
+        Assert.True(InkedVisualPixels(updatedPdf, reloaded.Left, reloaded.Top, reloaded.Width, reloaded.Height, p => p.R > p.B + 60) > 40);
+
+        // Remove a anotação e confirma que a página voltou a ficar em branco.
+        var removedPdf = PdfAnnotations.RemoveAnnotation(updatedPdf, 0, reloaded.Id);
+        Assert.Empty(PdfAnnotations.GetFreeTextAnnotations(removedPdf, 0));
+        Assert.Equal(0, InkedVisualPixels(removedPdf, 0, 0, PageWidth, PageHeight));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(90)]
+    [InlineData(180)]
+    [InlineData(270)]
+    public void AddFreeTextVisual_OnRotatedPages_DrawsAtExpectedVisualPosition(int rotate)
+    {
+        var document = new PdfDocument();
+        var page = document.AddPage();
+        page.Width = XUnit.FromPoint(400);
+        page.Height = XUnit.FromPoint(300);
+        page.Rotate = rotate;
+        using var stream = new MemoryStream();
+        document.Save(stream, closeStream: false);
+
+        var (pdf, ann) = PdfAnnotations.AddFreeTextVisual(
+            stream.ToArray(), 0, left: 25, top: 30, width: 160, text: "Teste rotacao", fontSize: 16,
+            color: new PdfColor(0, 0, 220));
+
+        // Leitura visual devolve a mesma caixa.
+        var readBack = Assert.Single(PdfAnnotations.GetFreeTextAnnotations(pdf, 0));
+        Assert.Equal(25, readBack.Left, 2);
+        Assert.Equal(30, readBack.Top, 2);
+        Assert.Equal(160, readBack.Width, 2);
+
+        // Renderização pelo PDFium tem pixels azuis exatamente na caixa visual (25, 30) e nada no quadrante inferior direito.
+        var inside = InkedVisualPixels(pdf, ann.Left, ann.Top, ann.Width, ann.Height, p => p.B > p.R + 60);
+        var outside = InkedVisualPixels(pdf, 210, 150, 80, 80);
+        Assert.True(inside > 30, $"Rotate={rotate}: esperava tinta na caixa visual, mas contou só {inside} pixels.");
+        Assert.Equal(0, outside);
+    }
+
+    [Fact]
+    public void AddFreeTextVisual_OnNonZeroMediaBoxOrigin_MapsToVisibleArea()
+    {
+        var document = new PdfDocument();
+        var page = document.AddPage();
+        page.Elements["/MediaBox"] = new PdfArray(document,
+            new PdfReal(50), new PdfReal(100), new PdfReal(450), new PdfReal(400));
+        using var stream = new MemoryStream();
+        document.Save(stream, closeStream: false);
+
+        var (pdf, ann) = PdfAnnotations.AddFreeTextVisual(
+            stream.ToArray(), 0, left: 20, top: 25, width: 180, text: "Origem deslocada", fontSize: 14,
+            color: new PdfColor(200, 0, 0));
+
+        var readBack = Assert.Single(PdfAnnotations.GetFreeTextAnnotations(pdf, 0));
+        Assert.Equal(20, readBack.Left, 2);
+        Assert.Equal(25, readBack.Top, 2);
+        Assert.True(InkedVisualPixels(pdf, ann.Left, ann.Top, ann.Width, ann.Height, p => p.R > p.B + 60) > 30);
+    }
+
+    [Fact]
+    public async Task EditableDocument_FreeTextLifecycle_UpdatesDirtyFlagAndPersistsOnSave()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "folio-annot-doc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "anotado.pdf");
+            File.WriteAllBytes(path, BlankPdf(pages: 2));
+
+            using var doc = EditableDocument.Open(path);
+            var (addChange, created) = await doc.AddFreeTextAsync(1, 40, 50, 200, "Nota na página 2", 14, new PdfColor(0, 128, 0));
+
+            Assert.True(doc.HasUnsavedChanges);
+            Assert.Equal(new[] { 1 }, addChange.ModifiedIndexes);
+            Assert.Empty(doc.GetFreeTextAnnotations(0));
+            Assert.Single(doc.GetFreeTextAnnotations(1));
+
+            var (updateChange, updated) = await doc.UpdateFreeTextAsync(1, created.Id, 60, 70, 240, "Nota atualizada", 16, PdfColor.Black);
+            Assert.Equal(new[] { 1 }, updateChange.ModifiedIndexes);
+            Assert.Equal("Nota atualizada", doc.GetFreeTextAnnotations(1).Single().Text);
+
+            await doc.SaveAsync();
+            Assert.False(doc.HasUnsavedChanges);
+
+            using var reopened = EditableDocument.Open(path);
+            var all = reopened.GetAllFreeTextAnnotations();
+            Assert.Single(all);
+            Assert.Equal("Nota atualizada", all[1].Single().Text);
+
+            var removeChange = await reopened.RemoveAnnotationAsync(1, updated.Id);
+            Assert.Equal(new[] { 1 }, removeChange.ModifiedIndexes);
+            Assert.Empty(reopened.GetFreeTextAnnotations(1));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }
