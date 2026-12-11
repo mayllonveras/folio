@@ -151,7 +151,8 @@ public sealed class PdfAnnotationsTests
         Assert.Equal(
             new[] { "/Highlight", "/FreeText", "/FreeText" },
             Annotations(pdf, 1).Select(a => a.Elements.GetName("/Subtype")));
-        Assert.Equal(2, PdfOperations.GetPageCount(pdf));
+        using var renderer = PdfRenderer.Open(pdf);
+        Assert.Equal(2, renderer.PageCount);
     }
 
     [Fact]

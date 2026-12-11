@@ -73,15 +73,15 @@ public sealed class EditorAndReentrancyTests
     }
 
     [Fact]
-    public void AllPageEdits_GoThroughTheInjectedEditor()
+    public async Task AllPageEdits_GoThroughTheInjectedEditor()
     {
         var editor = new RecordingEditor();
         var source = CreatePdf(2);
         using var document = EditableDocument.Open(CreatePdf(3), editor: editor);
 
-        document.RemovePages(new[] { 0 });
-        document.InsertBlankPage(1);
-        document.InsertPagesFrom(source, new[] { 0, 1 }, 0);
+        await document.RemovePagesAsync(new[] { 0 });
+        await document.InsertBlankPageAsync(1);
+        await document.InsertPagesFromAsync(source, new[] { 0, 1 }, 0);
 
         Assert.Same(editor, document.Editor);
         Assert.Equal(new[] { "RemovePages", "InsertBlankPage", "InsertPagesFrom" }, editor.Calls);
@@ -89,52 +89,20 @@ public sealed class EditorAndReentrancyTests
     }
 
     [Fact]
-    public async Task AsyncEdits_AlsoGoThroughTheInjectedEditor()
-    {
-        var editor = new RecordingEditor();
-        using var document = EditableDocument.Open(CreatePdf(3), editor: editor);
-
-        await document.RemovePagesAsync(new[] { 2 });
-        await document.InsertBlankPageAsync(0);
-
-        Assert.Equal(new[] { "RemovePages", "InsertBlankPage" }, editor.Calls);
-        Assert.Equal(3, document.PageCount);
-    }
-
-    [Fact]
-    public void AnEditorThatReturnsAnInvalidPdf_LeavesTheDocumentIntact()
+    public async Task AnEditorThatReturnsAnInvalidPdf_LeavesTheDocumentIntact()
     {
         using var document = EditableDocument.Open(CreatePdf(3), editor: new BrokenEditor());
         var raised = 0;
         document.Changed += (_, _) => raised++;
         var before = document.CurrentBytes.ToArray();
 
-        Assert.Throws<PdfOpenException>(() => document.RemovePages(new[] { 0 }));
+        await Assert.ThrowsAsync<PdfOpenException>(() => document.RemovePagesAsync(new[] { 0 }));
 
         Assert.Equal(0, raised);
         Assert.False(document.HasUnsavedChanges);
         Assert.Equal(3, document.PageCount);
         Assert.Equal(before, document.CurrentBytes.ToArray());
         Assert.Equal(100, document.RenderPage(0, 1.0).PixelWidth); // o renderizador anterior continua funcionando
-    }
-
-    [Fact]
-    public async Task SynchronousEditInsideChanged_ThrowsInsteadOfDeadlocking()
-    {
-        using var document = EditableDocument.Open(CreatePdf(2));
-        Exception? fromHandler = null;
-        document.Changed += (_, _) =>
-        {
-            try { document.InsertBlankPage(0); }
-            catch (Exception ex) { fromHandler = ex; }
-        };
-
-        var outer = Task.Run(() => document.InsertBlankPage(2));
-
-        var finished = await Task.WhenAny(outer, Task.Delay(TimeSpan.FromSeconds(10)));
-        Assert.True(ReferenceEquals(outer, finished), "a edição travou: o tratador de Changed bloqueou o documento");
-        Assert.IsType<InvalidOperationException>(fromHandler);
-        Assert.Equal(3, document.PageCount); // só a edição de fora valeu
     }
 
     [Fact]
@@ -154,18 +122,6 @@ public sealed class EditorAndReentrancyTests
         var finished = await Task.WhenAny(chained!, Task.Delay(TimeSpan.FromSeconds(10)));
 
         Assert.Same(chained, finished);
-        Assert.Equal(4, document.PageCount);
-    }
-
-    [Fact]
-    public async Task SynchronousEditAfterTheEventEnded_StillWorks()
-    {
-        using var document = EditableDocument.Open(CreatePdf(2));
-        document.Changed += (_, _) => { };
-
-        await document.InsertBlankPageAsync(0);
-        document.InsertBlankPage(0); // o contador do tratador voltou a zero
-
         Assert.Equal(4, document.PageCount);
     }
 }

@@ -63,12 +63,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     // ---- remover ----
 
     [Fact]
-    public void RemovingPages_KeepsTheSurvivorsAndRenumbersThem()
+    public async Task RemovingPages_KeepsTheSurvivorsAndRenumbersThem()
     {
         var (vm, document) = Open(5);
         var before = vm.Pages.ToArray();
 
-        document.RemovePages(new[] { 1, 3 });
+        await document.RemovePagesAsync(new[] { 1, 3 });
 
         Assert.Equal(3, vm.Pages.Count);
         Assert.Same(before[0], vm.Pages[0]);
@@ -81,14 +81,14 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void RemovingPages_UpdatesTheUnsavedFlagAndThePageIndicator()
+    public async Task RemovingPages_UpdatesTheUnsavedFlagAndThePageIndicator()
     {
         var (vm, document) = Open(5);
         var raised = new List<string?>();
         vm.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
         Assert.False(vm.HasUnsavedChanges);
 
-        document.RemovePages(new[] { 0, 1 });
+        await document.RemovePagesAsync(new[] { 0, 1 });
 
         Assert.True(vm.HasUnsavedChanges);
         Assert.Contains(nameof(MainViewModel.HasUnsavedChanges), raised);
@@ -97,12 +97,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void RemovingTheLastPages_ClampsTheCurrentPage()
+    public async Task RemovingTheLastPages_ClampsTheCurrentPage()
     {
         var (vm, document) = Open(5);
         vm.CurrentPageIndex = 4;
 
-        document.RemovePages(new[] { 3, 4 });
+        await document.RemovePagesAsync(new[] { 3, 4 });
 
         Assert.Equal(3, vm.Pages.Count);
         Assert.InRange(vm.CurrentPageIndex, 0, 2);
@@ -110,14 +110,14 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void RemovingPages_PullsTheScrollBackInsideTheShorterContent()
+    public async Task RemovingPages_PullsTheScrollBackInsideTheShorterContent()
     {
         var (vm, document) = Open(8, withViewport: true);
         double? requestedOffset = null;
         vm.ScrollToOffsetRequested += (vertical, _) => requestedOffset = vertical;
         vm.SetViewport(1_000_000, 900, 700); // rolado para o fim
 
-        document.RemovePages(new[] { 0, 1, 2, 3, 4, 5 });
+        await document.RemovePagesAsync(new[] { 0, 1, 2, 3, 4, 5 });
 
         var contentHeight = vm.Pages.Sum(p => p.DisplayHeight + MainViewModel.PageGap) + MainViewModel.PageGap;
         Assert.NotNull(requestedOffset);
@@ -127,12 +127,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     // ---- inserir ----
 
     [Fact]
-    public void InsertingABlankPage_AddsOnlyThatPageAndShiftsTheRest()
+    public async Task InsertingABlankPage_AddsOnlyThatPageAndShiftsTheRest()
     {
         var (vm, document) = Open(4);
         var before = vm.Pages.ToArray();
 
-        document.InsertBlankPage(2);
+        await document.InsertBlankPageAsync(2);
 
         Assert.Equal(5, vm.Pages.Count);
         Assert.Same(before[0], vm.Pages[0]);
@@ -146,13 +146,13 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void InsertingPagesFromAnotherPdf_AddsAllOfThemInOrder()
+    public async Task InsertingPagesFromAnotherPdf_AddsAllOfThemInOrder()
     {
         var (vm, document) = Open(3);
         var before = vm.Pages.ToArray();
         var other = _pdfs.Create("other.pdf", (500, 300), (600, 300), (700, 300));
 
-        document.InsertPagesFrom(other, new[] { 2, 0 }, 1);
+        await document.InsertPagesFromAsync(other, new[] { 2, 0 }, 1);
 
         Assert.Equal(5, vm.Pages.Count);
         Assert.Same(before[0], vm.Pages[0]);
@@ -167,12 +167,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     // ---- reordenar, modificar e o caso misto (caminho geral) ----
 
     [Fact]
-    public void ReorderingPages_MovesTheSamePageViewModels()
+    public async Task ReorderingPages_MovesTheSamePageViewModels()
     {
         var (vm, document) = Open(4);
         var before = vm.Pages.ToArray();
 
-        document.Apply((bytes, count) =>
+        await document.ApplyAsync((bytes, count) =>
         {
             var edited = EditPdf(bytes, pdf => pdf.Pages.MovePage(2, 0)); // ordem nova: 2, 0, 1, 3
             return (edited, DocumentChange.ForReorderedPages(count, new[] { 2, 0, 1, 3 }));
@@ -188,12 +188,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void ModifyingAPageInPlace_KeepsTheViewModelAndUpdatesItsSize()
+    public async Task ModifyingAPageInPlace_KeepsTheViewModelAndUpdatesItsSize()
     {
         var (vm, document) = Open(4);
         var before = vm.Pages.ToArray();
 
-        document.Apply((bytes, count) =>
+        await document.ApplyAsync((bytes, count) =>
         {
             var edited = EditPdf(bytes, pdf =>
             {
@@ -212,12 +212,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void RemovingAndInsertingInTheSameEdit_ReconcilesTheList()
+    public async Task RemovingAndInsertingInTheSameEdit_ReconcilesTheList()
     {
         var (vm, document) = Open(4);
         var before = vm.Pages.ToArray();
 
-        document.Apply((bytes, count) =>
+        await document.ApplyAsync((bytes, count) =>
         {
             var edited = EditPdf(bytes, pdf =>
             {
@@ -244,12 +244,12 @@ public sealed class MainViewModelEditingTests : IDisposable
     }
 
     [Fact]
-    public void ReplacingTheWholeDocument_BuildsANewListOfPages()
+    public async Task ReplacingTheWholeDocument_BuildsANewListOfPages()
     {
         var (vm, document) = Open(3);
         var before = vm.Pages.ToArray();
 
-        document.Apply((bytes, count) =>
+        await document.ApplyAsync((bytes, count) =>
         {
             var replacement = File.ReadAllBytes(_pdfs.Create("replacement.pdf", (400, 400), (410, 400)));
             return (replacement, DocumentChange.ForFullReplacement(count, 2));
@@ -264,27 +264,27 @@ public sealed class MainViewModelEditingTests : IDisposable
     // ---- vida útil ----
 
     [Fact]
-    public void AfterClosingTheDocument_EditsNoLongerReachTheViewModel()
+    public async Task AfterClosingTheDocument_EditsNoLongerReachTheViewModel()
     {
         var (vm, document) = Open(3);
         var other = _pdfs.CreateDistinct("second.pdf", 2);
 
         vm.AttachDocument(EditableDocument.Open(other)); // fecha e descarta o primeiro documento
 
-        Assert.Throws<ObjectDisposedException>(() => document.RemovePages(new[] { 0 }));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => document.RemovePagesAsync(new[] { 0 }));
         Assert.Equal(2, vm.Pages.Count);
         Assert.False(vm.HasUnsavedChanges);
     }
 
     [Fact]
-    public void ManyEditsInARow_KeepTheListInSyncWithTheDocument()
+    public async Task ManyEditsInARow_KeepTheListInSyncWithTheDocument()
     {
         var (vm, document) = Open(6, withViewport: true);
 
         for (var i = 0; i < 12; i++)
         {
-            if (i % 3 == 0) document.InsertBlankPage(i % (document.PageCount + 1));
-            else document.RemovePages(new[] { i % document.PageCount });
+            if (i % 3 == 0) await document.InsertBlankPageAsync(i % (document.PageCount + 1));
+            else await document.RemovePagesAsync(new[] { i % document.PageCount });
 
             Assert.Equal(document.PageCount, vm.Pages.Count);
             Assert.Equal(Enumerable.Range(0, vm.Pages.Count), Indexes(vm));

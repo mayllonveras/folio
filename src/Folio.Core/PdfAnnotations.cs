@@ -192,7 +192,7 @@ public static class PdfAnnotations
     /// <summary>Lista as anotações <c>/FreeText</c> da página <paramref name="pageIndex"/> em coordenadas visuais.</summary>
     public static IReadOnlyList<FreeTextAnnotation> GetFreeTextAnnotations(ReadOnlyMemory<byte> pdf, int pageIndex)
     {
-        using var document = PdfOperations.Open(pdf, PdfDocumentOpenMode.Import);
+        using var document = PdfSharpEditor.Open(pdf, PdfDocumentOpenMode.Import);
         if (pageIndex < 0 || pageIndex >= document.PageCount)
             throw new ArgumentOutOfRangeException(
                 nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {document.PageCount - 1}).");
@@ -205,7 +205,7 @@ public static class PdfAnnotations
     /// </summary>
     public static Dictionary<int, IReadOnlyList<FreeTextAnnotation>> GetAllFreeTextAnnotations(ReadOnlyMemory<byte> pdf)
     {
-        using var document = PdfOperations.Open(pdf, PdfDocumentOpenMode.Import);
+        using var document = PdfSharpEditor.Open(pdf, PdfDocumentOpenMode.Import);
         var result = new Dictionary<int, IReadOnlyList<FreeTextAnnotation>>();
         for (var i = 0; i < document.PageCount; i++)
         {
@@ -525,7 +525,7 @@ public static class PdfAnnotations
     /// <summary>Abre o PDF com o PDFsharp, aplica <paramref name="edit"/> na página e devolve os bytes gravados.</summary>
     private static byte[] Edit(ReadOnlyMemory<byte> pdf, int pageIndex, Action<PdfDocument, PdfPage> edit)
     {
-        using var document = PdfOperations.Open(pdf, PdfDocumentOpenMode.Modify);
+        using var document = PdfSharpEditor.Open(pdf, PdfDocumentOpenMode.Modify);
         if (pageIndex < 0 || pageIndex >= document.PageCount)
             throw new ArgumentOutOfRangeException(
                 nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {document.PageCount - 1}).");
@@ -534,11 +534,11 @@ public static class PdfAnnotations
         {
             edit(document, document.Pages[pageIndex]);
         }
-        catch (Exception ex) when (PdfOperations.IsPdfSharpFailure(ex))
+        catch (Exception ex) when (PdfSharpEditor.IsPdfSharpFailure(ex))
         {
-            throw PdfOperations.Wrap(ex);
+            throw PdfSharpEditor.Wrap(ex);
         }
-        return PdfOperations.SaveToBytes(document);
+        return PdfSharpEditor.SaveToBytes(document);
     }
 
     /// <summary>Cria o dicionário comum às anotações e o acrescenta ao fim de <c>/Annots</c> da página.</summary>
