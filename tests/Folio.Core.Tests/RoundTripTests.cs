@@ -208,7 +208,7 @@ public sealed class RoundTripTests
 
     [Theory]
     [MemberData(nameof(Documents))]
-    public void EditingPages_KeepsTheOtherPagesVisuallyIdentical(string description, Func<byte[]> create, string editor)
+    public async Task EditingPages_KeepsTheOtherPagesVisuallyIdentical(string description, Func<byte[]> create, string editor)
     {
         var original = create();
         using var reference = EditableDocument.Open(original);
@@ -221,7 +221,7 @@ public sealed class RoundTripTests
         // Acrescentar uma página em branco no fim não pode mudar as páginas existentes.
         using (var document = EditableDocument.Open(original, editor: Editor(editor)))
         {
-            document.InsertBlankPage(pages);
+            await document.InsertBlankPageAsync(pages);
             Assert.Equal(pages + 1, document.PageCount);
             for (var i = 0; i < pages; i++)
             {
@@ -234,7 +234,7 @@ public sealed class RoundTripTests
         // Remover a primeira página: as demais passam a ser as anteriores deslocadas.
         using (var document = EditableDocument.Open(original, editor: Editor(editor)))
         {
-            document.RemovePages(new[] { 0 });
+            await document.RemovePagesAsync(new[] { 0 });
             Assert.Equal(pages - 1, document.PageCount);
             for (var i = 1; i < pages; i++)
             {
@@ -247,7 +247,7 @@ public sealed class RoundTripTests
         // Inserir a primeira página (copiada) no começo.
         using (var document = EditableDocument.Open(original, editor: Editor(editor)))
         {
-            document.InsertPagesFrom(original, new[] { 0 }, 0);
+            await document.InsertPagesFromAsync(original, new[] { 0 }, 0);
             Assert.Equal(pages + 1, document.PageCount);
             foreach (var index in new[] { 0, 1 })
             {
@@ -292,12 +292,12 @@ public sealed class RoundTripTests
 
     [Theory]
     [MemberData(nameof(Editors))]
-    public void Metadata_SurvivesPageEdits(string editor)
+    public async Task Metadata_SurvivesPageEdits(string editor)
     {
         using var document = EditableDocument.Open(WithMetadata(), editor: Editor(editor));
 
-        document.InsertBlankPage(3);
-        document.RemovePages(new[] { 0 });
+        await document.InsertBlankPageAsync(3);
+        await document.RemovePagesAsync(new[] { 0 });
 
         using var result = PdfReader.Open(new MemoryStream(document.CurrentBytes.ToArray()), PdfDocumentOpenMode.Import);
         Assert.Equal("Título com acentuação", result.Info.Title);
@@ -308,11 +308,11 @@ public sealed class RoundTripTests
 
     [Theory]
     [MemberData(nameof(Editors))]
-    public void Bookmarks_SurviveEditsThatDoNotRemoveTheirPages(string editor)
+    public async Task Bookmarks_SurviveEditsThatDoNotRemoveTheirPages(string editor)
     {
         using var document = EditableDocument.Open(WithBookmarksAndLinks(), editor: Editor(editor));
 
-        document.InsertBlankPage(3); // no fim: não mexe nas páginas dos marcadores
+        await document.InsertBlankPageAsync(3); // no fim: não mexe nas páginas dos marcadores
 
         using var result = PdfReader.Open(new MemoryStream(document.CurrentBytes.ToArray()), PdfDocumentOpenMode.Import);
         Assert.Equal(2, result.Outlines.Count);
@@ -322,12 +322,12 @@ public sealed class RoundTripTests
 
     [Theory]
     [MemberData(nameof(Editors))]
-    public void LinksAndAnnotations_SurviveEditsOnOtherPages(string editor)
+    public async Task LinksAndAnnotations_SurviveEditsOnOtherPages(string editor)
     {
         using var linked = EditableDocument.Open(WithBookmarksAndLinks(), editor: Editor(editor));
-        linked.RemovePages(new[] { 2 }); // a página 3 não tem links
+        await linked.RemovePagesAsync(new[] { 2 }); // a página 3 não tem links
         using var annotated = EditableDocument.Open(WithAnnotations(), editor: Editor(editor));
-        annotated.RemovePages(new[] { 2 });
+        await annotated.RemovePagesAsync(new[] { 2 });
 
         using var linkedResult = PdfReader.Open(new MemoryStream(linked.CurrentBytes.ToArray()), PdfDocumentOpenMode.Import);
         using var annotatedResult = PdfReader.Open(new MemoryStream(annotated.CurrentBytes.ToArray()), PdfDocumentOpenMode.Import);
@@ -338,12 +338,12 @@ public sealed class RoundTripTests
 
     [Theory]
     [MemberData(nameof(Editors))]
-    public void Rotation_IsKeptAndPageSizesStayRotated(string editor)
+    public async Task Rotation_IsKeptAndPageSizesStayRotated(string editor)
     {
         using var document = EditableDocument.Open(WithRotation(), editor: Editor(editor));
         var rotatedBefore = document.PageSizes.ToArray();
 
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
 
         // A página 1 original (girada 90°) é a 2 agora: o tamanho já considera a rotação (largura e altura trocadas).
         Assert.Equal(rotatedBefore[0], document.PageSizes[1]);
@@ -354,11 +354,11 @@ public sealed class RoundTripTests
 
     [Theory]
     [MemberData(nameof(Editors))]
-    public void FormFields_SurvivePageEditsThatKeepTheFormPage(string editor)
+    public async Task FormFields_SurvivePageEditsThatKeepTheFormPage(string editor)
     {
         using var document = EditableDocument.Open(WithForm(), editor: Editor(editor));
 
-        document.InsertBlankPage(2);
+        await document.InsertBlankPageAsync(2);
 
         var text = Encoding.Latin1.GetString(document.CurrentBytes.ToArray());
         Assert.Contains("/AcroForm", text);
@@ -369,7 +369,7 @@ public sealed class RoundTripTests
     // ---- arquivos com problema ----
 
     [Fact]
-    public void ATruncatedPdf_FailsWithAClearErrorOrEditsCorrectly()
+    public async Task ATruncatedPdf_FailsWithAClearErrorOrEditsCorrectly()
     {
         var valid = MixedSizes();
         var truncated = valid[..(valid.Length - 300)]; // sem tabela xref nem trailer
@@ -390,7 +390,7 @@ public sealed class RoundTripTests
             var pages = document.PageCount;
             try
             {
-                document.InsertBlankPage(pages);
+                await document.InsertBlankPageAsync(pages);
                 Assert.Equal(pages + 1, document.PageCount);
                 _output.WriteLine("truncado: o PDFium recuperou o arquivo e a edição funcionou");
             }
@@ -415,7 +415,7 @@ public sealed class RoundTripTests
         "<< /Length 0 /F (dados-externos.bin) >>\nstream\n\nendstream");
 
     [Fact]
-    public void APdfTheEditorCannotProcess_FailsWithAPortugueseEditErrorAndLeavesTheDocumentIntact()
+    public async Task APdfTheEditorCannotProcess_FailsWithAPortugueseEditErrorAndLeavesTheDocumentIntact()
     {
         // Só o PDFsharp, sem alternativa: mostra o erro que a interface receberia se nenhum motor desse conta.
         using var document = EditableDocument.Open(WithExternalFileStream(), editor: PdfSharpEditor.Instance); // o PDFium abre normalmente
@@ -424,7 +424,7 @@ public sealed class RoundTripTests
         var raised = 0;
         document.Changed += (_, _) => raised++;
 
-        var ex = Assert.Throws<PdfEditException>(() => document.InsertBlankPage(1));
+        var ex = await Assert.ThrowsAsync<PdfEditException>(() => document.InsertBlankPageAsync(1));
 
         Assert.StartsWith("Não foi possível editar este PDF", ex.Message);
         Assert.NotNull(ex.InnerException); // a causa original fica disponível para diagnóstico
@@ -436,28 +436,28 @@ public sealed class RoundTripTests
     }
 
     [Fact]
-    public void APdfTheEditorCannotProcess_IsReportedByEveryOperation()
+    public async Task APdfTheEditorCannotProcess_IsReportedByEveryOperation()
     {
         var source = MixedSizes();
         using var document = EditableDocument.Open(WithExternalFileStream(), editor: PdfSharpEditor.Instance);
         using var healthy = EditableDocument.Open(source, editor: PdfSharpEditor.Instance);
 
-        Assert.Throws<PdfEditException>(() => document.InsertBlankPage(0));
-        Assert.Throws<PdfEditException>(() => document.InsertPagesFrom(source, new[] { 0 }, 0));
-        Assert.Throws<PdfEditException>(() => healthy.InsertPagesFrom(WithExternalFileStream(), new[] { 0 }, 0));
+        await Assert.ThrowsAsync<PdfEditException>(() => document.InsertBlankPageAsync(0));
+        await Assert.ThrowsAsync<PdfEditException>(() => document.InsertPagesFromAsync(source, new[] { 0 }, 0));
+        await Assert.ThrowsAsync<PdfEditException>(() => healthy.InsertPagesFromAsync(WithExternalFileStream(), new[] { 0 }, 0));
         Assert.Equal(4, healthy.PageCount); // o documento saudável também não foi alterado pela tentativa
     }
 
     [Fact]
-    public void WithTheDefaultEditor_APdfThatPdfSharpRefusesIsEditedByPdfium()
+    public async Task WithTheDefaultEditor_APdfThatPdfSharpRefusesIsEditedByPdfium()
     {
         using var document = EditableDocument.Open(WithExternalFileStream()); // motor padrão: PDFsharp, depois PDFium
         var raised = 0;
         document.Changed += (_, _) => raised++;
 
-        document.InsertBlankPage(1); // o PDFsharp recusa; o PDFium faz
-        document.InsertBlankPage(0);
-        document.RemovePages(new[] { 1 });
+        await document.InsertBlankPageAsync(1); // o PDFsharp recusa; o PDFium faz
+        await document.InsertBlankPageAsync(0);
+        await document.RemovePagesAsync(new[] { 1 });
 
         Assert.Equal(2, document.PageCount);
         Assert.Equal(3, raised);
@@ -467,7 +467,7 @@ public sealed class RoundTripTests
     }
 
     [Fact]
-    public void PdfiumAlone_CannotCopyPagesThatHaveFormFields_ButTheDefaultEditorCan()
+    public async Task PdfiumAlone_CannotCopyPagesThatHaveFormFields_ButTheDefaultEditorCan()
     {
         // O PDFium sozinho também não copia a página com formulário deste PDF de teste. (As 21 falhas de cópia em
         // PDFs reais têm outra causa, não identificada: nenhuma delas tem formulário.) É por isso que ele é o
@@ -476,10 +476,10 @@ public sealed class RoundTripTests
         using var pdfiumOnly = EditableDocument.Open(form, editor: PdfiumEditor.Instance);
         using var byDefault = EditableDocument.Open(form);
 
-        Assert.Throws<PdfEditException>(() => pdfiumOnly.InsertPagesFrom(form, new[] { 0 }, 0));
+        await Assert.ThrowsAsync<PdfEditException>(() => pdfiumOnly.InsertPagesFromAsync(form, new[] { 0 }, 0));
         Assert.Equal(2, pdfiumOnly.PageCount); // e o documento ficou intacto
 
-        byDefault.InsertPagesFrom(form, new[] { 0 }, 0); // o PDFsharp, que vem primeiro, copia sem problema
+        await byDefault.InsertPagesFromAsync(form, new[] { 0 }, 0); // o PDFsharp, que vem primeiro, copia sem problema
         Assert.Equal(3, byDefault.PageCount);
     }
 

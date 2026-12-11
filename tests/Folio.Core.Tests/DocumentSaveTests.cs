@@ -53,7 +53,7 @@ public sealed class DocumentSaveTests : IDisposable
     }
 
     [Fact]
-    public void Save_OverwritesOriginalAtomicallyClearsDirtyFlagAndLeavesNoTempFiles()
+    public async Task Save_OverwritesOriginalAtomicallyClearsDirtyFlagAndLeavesNoTempFiles()
     {
         var path = CreatePdfWithMetadata("doc.pdf", (100, 120, XBrushes.Red), (200, 240, XBrushes.Blue));
         var originalBytes = File.ReadAllBytes(path);
@@ -62,7 +62,7 @@ public sealed class DocumentSaveTests : IDisposable
         var savedCount = 0;
         doc.Saved += (_, _) => savedCount++;
 
-        doc.InsertBlankPage(1);
+        await doc.InsertBlankPageAsync(1);
         Assert.True(doc.HasUnsavedChanges);
 
         doc.Save();
@@ -120,7 +120,7 @@ public sealed class DocumentSaveTests : IDisposable
         var savedCount = 0;
         doc.Saved += (_, _) => savedCount++;
 
-        doc.InsertBlankPage(2);
+        await doc.InsertBlankPageAsync(2);
         Assert.True(doc.HasUnsavedChanges);
 
         await doc.SaveAsAsync(copyPath);
@@ -132,7 +132,7 @@ public sealed class DocumentSaveTests : IDisposable
         Assert.Equal(doc.CurrentBytes.ToArray(), File.ReadAllBytes(copyPath));
 
         // Próximo Save grava no novo caminho, continuando sem alterar o original.
-        doc.RemovePages(new[] { 0 });
+        await doc.RemovePagesAsync(new[] { 0 });
         doc.Save();
 
         Assert.False(doc.HasUnsavedChanges);
@@ -142,7 +142,7 @@ public sealed class DocumentSaveTests : IDisposable
     }
 
     [Fact]
-    public void SaveAndSaveAs_PreservePdfMetadataAndStructure()
+    public async Task SaveAndSaveAs_PreservePdfMetadataAndStructure()
     {
         var originalPath = CreatePdfWithMetadata("meta.pdf", (120, 180, XBrushes.Red), (220, 280, XBrushes.Green));
         var originalBytes = File.ReadAllBytes(originalPath);
@@ -155,7 +155,7 @@ public sealed class DocumentSaveTests : IDisposable
         Assert.Equal(originalBytes, File.ReadAllBytes(untouchedCopy));
 
         // Depois de editar e salvar, metadados e estrutura (marcadores/tamanhos) continuam preservados.
-        doc.InsertBlankPage(1);
+        await doc.InsertBlankPageAsync(1);
         doc.Save();
 
         using var inspected = PdfReader.Open(untouchedCopy, PdfDocumentOpenMode.Import);
@@ -257,13 +257,13 @@ public sealed class DocumentSaveTests : IDisposable
     }
 
     [Fact]
-    public void Save_WhenFileIsReadOnly_ThrowsClearErrorAndKeepsEditsInMemory()
+    public async Task Save_WhenFileIsReadOnly_ThrowsClearErrorAndKeepsEditsInMemory()
     {
         var path = CreatePdfWithMetadata("somente-leitura.pdf", (100, 100, XBrushes.Red));
         var originalBytes = File.ReadAllBytes(path);
 
         using var doc = EditableDocument.Open(path);
-        doc.InsertBlankPage(1);
+        await doc.InsertBlankPageAsync(1);
         Assert.Equal(2, doc.PageCount);
 
         File.SetAttributes(path, FileAttributes.ReadOnly);
@@ -280,11 +280,11 @@ public sealed class DocumentSaveTests : IDisposable
     }
 
     [Fact]
-    public void SaveAs_WhenDirectoryDoesNotExist_ThrowsInvalidPathAndKeepsOriginalState()
+    public async Task SaveAs_WhenDirectoryDoesNotExist_ThrowsInvalidPathAndKeepsOriginalState()
     {
         var originalPath = CreatePdfWithMetadata("doc.pdf", (100, 100, XBrushes.Red));
         using var doc = EditableDocument.Open(originalPath);
-        doc.InsertBlankPage(1);
+        await doc.InsertBlankPageAsync(1);
 
         var invalidTarget = Path.Combine(_dir, "pasta-inexistente", "saida.pdf");
         var ex = Assert.Throws<PdfSaveException>(() => doc.SaveAs(invalidTarget));

@@ -69,7 +69,7 @@ public sealed class MainViewModelSavingTests : IDisposable
         Assert.True(vm.SaveCommand.CanExecute(null));
         Assert.True(vm.SaveAsCommand.CanExecute(null));
 
-        document.InsertBlankPage(1);
+        await document.InsertBlankPageAsync(1);
 
         Assert.True(vm.HasUnsavedChanges);
         Assert.Equal("• contrato.pdf — Folio", vm.Title);
@@ -100,7 +100,7 @@ public sealed class MainViewModelSavingTests : IDisposable
         vm.AttachDocument(document);
 
         Assert.Equal("Sem título — Folio", vm.Title);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         Assert.Equal("• Sem título — Folio", vm.Title);
 
         string? suggestedPath = "nao-chamado";
@@ -129,7 +129,7 @@ public sealed class MainViewModelSavingTests : IDisposable
         var originalBytes = File.ReadAllBytes(originalPath);
         var copyPath = Path.Combine(Path.GetDirectoryName(originalPath)!, "relatorio-v2.pdf");
 
-        document.InsertBlankPage(2);
+        await document.InsertBlankPageAsync(2);
         string? suggested = null;
         vm.SaveFilePicker = current =>
         {
@@ -153,7 +153,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     public async Task SaveAs_WhenCanceled_KeepsOriginalPathAndUnsavedChanges()
     {
         var (vm, document, originalPath) = Open("rascunho.pdf", pages: 2);
-        document.InsertBlankPage(1);
+        await document.InsertBlankPageAsync(1);
         vm.SaveFilePicker = _ => null;
 
         var saved = await vm.SaveAsAsync();
@@ -170,7 +170,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     public async Task Save_WhenFileIsReadOnly_ReportsPortugueseErrorAndPreservesEdits()
     {
         var (vm, document, path) = Open("protegido.pdf", pages: 2);
-        document.InsertBlankPage(1);
+        await document.InsertBlankPageAsync(1);
         MarkReadOnly(path);
 
         string? error = null;
@@ -208,7 +208,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     public async Task ConfirmClose_WhenCancel_KeepsWindowOpenAndEditsIntact()
     {
         var (vm, document, _) = Open("editar.pdf");
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
 
         string? promptedName = null;
         vm.UnsavedChangesPrompt = name =>
@@ -227,7 +227,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     {
         var (vm, document, path) = Open("descartar.pdf", pages: 2);
         var originalBytes = File.ReadAllBytes(path);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Discard;
 
         Assert.True(await vm.ConfirmCloseAsync());
@@ -238,7 +238,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     public async Task ConfirmClose_WhenSave_SavesFirstAndAllowsClose()
     {
         var (vm, document, path) = Open("salvar-e-fechar.pdf", pages: 2);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Save;
 
         Assert.True(await vm.ConfirmCloseAsync());
@@ -251,7 +251,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     public async Task ConfirmClose_WhenSaveFails_PreventsClosingSoEditsAreNotLost()
     {
         var (vm, document, path) = Open("falha-ao-fechar.pdf", pages: 2);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         MarkReadOnly(path);
 
         string? error = null;
@@ -271,7 +271,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     {
         var (vm, document, firstPath) = Open("primeiro.pdf", pages: 2);
         var secondPath = _pdfs.CreateDistinct("segundo.pdf", 4);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Cancel;
 
         await vm.OpenAsync(secondPath);
@@ -286,7 +286,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     {
         var (vm, document, firstPath) = Open("primeiro-salvar.pdf", pages: 2);
         var secondPath = _pdfs.CreateDistinct("segundo-abrir.pdf", 4);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Save;
 
         await vm.OpenAsync(secondPath);
@@ -305,7 +305,7 @@ public sealed class MainViewModelSavingTests : IDisposable
         var (vm, document, firstPath) = Open("primeiro-descartar.pdf", pages: 2);
         var originalBytes = File.ReadAllBytes(firstPath);
         var secondPath = _pdfs.CreateDistinct("segundo-descartar.pdf", 4);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         vm.UnsavedChangesPrompt = _ => UnsavedChangesChoice.Discard;
 
         await vm.OpenAsync(secondPath);
@@ -321,7 +321,7 @@ public sealed class MainViewModelSavingTests : IDisposable
     {
         var (vm, document, firstPath) = Open("primeiro-readonly.pdf", pages: 2);
         var secondPath = _pdfs.CreateDistinct("segundo-nao-abre.pdf", 4);
-        document.InsertBlankPage(0);
+        await document.InsertBlankPageAsync(0);
         MarkReadOnly(firstPath);
 
         string? error = null;

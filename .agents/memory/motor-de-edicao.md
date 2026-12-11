@@ -28,8 +28,10 @@ causa exata não foi identificada e PDFs sintéticos não reproduzem. Compare by
 `FPDF_SaveAsCopy` exige (risco que já nos custou uma queda, ver [[renderizacao-pdfium]]). O `PdfiumEditor` usa
 ponteiro de função estático (`UnmanagedCallersOnly`), sem delegate. O `pdfium.dll` do Docnet 2.6.0 não tem
 `FPDF_MovePages`, e o PDFsharp tem `PdfPages.MovePage` (relevante para a issue #7, reordenar).
-**Como aplicar:** não remova o PDFium nem troque a ordem sem refazer a validação com PDFs reais. As anotações
-(#10) provavelmente também usarão o PDFium. A validação foi feita fora do repositório; os testes versionados
-usam PDFs gerados.
+**Como aplicar:** não remova o PDFium nem troque a ordem sem refazer a validação com PDFs reais. Desde a #43,
+a implementação com PDFsharp mora diretamente em `PdfSharpEditor` (sem a classe intermediária `PdfOperations`) e
+o `EditableDocument` expõe só as operações de edição assíncronas (`ApplyAsync`, `RemovePagesAsync`,
+`InsertBlankPageAsync`, `InsertPagesFromAsync`). As anotações (#10) usam o PDFsharp (ver [[anotacoes-no-pdf]]).
+A validação foi feita fora do repositório; os testes versionados usam PDFs gerados.
 
 Relacionado: [[roteiro-nas-issues]], [[stack-proposta]], [[renderizacao-pdfium]].
