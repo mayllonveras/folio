@@ -58,6 +58,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _showSidebar = true;
     private bool _isBusy;
     private bool _isAnnotationMode;
+    private bool _isAreaSelectionMode;
     private AnnotationTool _selectedTool = AnnotationTool.Text;
     private PdfColor _annotationColor = PdfColor.Black;
     private double _annotationFontSize = 14;
@@ -65,6 +66,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly RecentFilesStore _recentFiles;
     private readonly ObservableCollection<RecentFileViewModel> _recentFilesList = new();
     private CancellationTokenSource? _recentThumbnailsCts;
+
+    /// <summary>Resolução mínima (DPI) usada ao copiar uma área da página como imagem.</summary>
+    public const double AreaCopyMinDpi = 300.0;
 
     public MainViewModel(RecentFilesStore? recentFiles = null)
     {
@@ -101,6 +105,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         UndoCommand = new RelayCommand(() => _ = UndoAsync(), () => CanUndo && !_isBusy);
         RedoCommand = new RelayCommand(() => _ = RedoAsync(), () => CanRedo && !_isBusy);
         ToggleAnnotationModeCommand = new RelayCommand(() => IsAnnotationMode = !IsAnnotationMode, () => HasDocument);
+        ToggleAreaSelectionModeCommand = new RelayCommand(() => IsAreaSelectionMode = !IsAreaSelectionMode, () => HasDocument);
+        CopySelectedAreaCommand = new RelayCommand(() => _ = CopySelectedAreaAsync(), () => HasAreaSelection && !_isBusy);
+        ClearAreaSelectionCommand = new RelayCommand(ClearAreaSelection, () => HasAreaSelection);
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
         EditSelectedAnnotationCommand = new RelayCommand(
@@ -147,6 +154,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand UndoCommand { get; }
     public ICommand RedoCommand { get; }
     public ICommand ToggleAnnotationModeCommand { get; }
+    public ICommand ToggleAreaSelectionModeCommand { get; }
+    public ICommand CopySelectedAreaCommand { get; }
+    public ICommand ClearAreaSelectionCommand { get; }
     public ICommand SelectToolCommand { get; }
     public ICommand TextToolCommand { get; }
     public ICommand EditSelectedAnnotationCommand { get; }
@@ -182,8 +192,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     public Func<PrintJob, Task>? PrintHandler { get; set; }
 
+    /// <summary>Coloca a imagem recortada na área de transferência do sistema.</summary>
+    public Action<BitmapSource>? CopyImageToClipboard { get; set; }
+
     /// <summary>Pede à janela para mostrar uma mensagem de erro.</summary>
     public event Action<string>? ErrorOccurred;
+
+    /// <summary>Pede à janela para mostrar uma notificação curta na barra de status.</summary>
+    public event Action<string>? StatusNotificationRequested;
 
     /// <summary>
     /// Pede à janela para rolar a área das páginas até estes deslocamentos (vertical, horizontal).
@@ -249,6 +265,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (!Set(ref _isAnnotationMode, value)) return;
+            if (value && _isAreaSelectionMode)
+                IsAreaSelectionMode = false;
+
             Raise(nameof(IsAnnotationBarShown));
             Raise(nameof(PageOverlayCursor));
             Raise(nameof(AnnotationHint));
@@ -268,6 +287,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool IsAnnotationBarShown => _isAnnotationMode && HasDocument;
+
+    public bool IsAreaSelectionMode
+    {
+        get => _isAreaSelectionMode;
+        set
+        {
+            if (!Set(ref _isAreaSelectionMode, value)) return;
+            if (value && _isAnnotationMode)
+                IsAnnotationMode = false;
+
+            if (!value)
+                ClearAreaSelection();
+
+            Raise(nameof(IsAreaSelectionActive));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public bool IsAreaSelectionActive => _isAreaSelectionMode && HasDocument;
+
+    public PageAreaSelectionViewModel? AreaSelection => _activeTab?.AreaSelection;
+
+    public bool HasAreaSelection => _activeTab?.AreaSelection is not null;
 
     public AnnotationTool SelectedTool
     {
@@ -1443,6 +1485,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(CanRedo));
         Raise(nameof(IsSidebarShown));
         Raise(nameof(IsAnnotationBarShown));
+        Raise(nameof(IsAreaSelectionActive));
         Raise(nameof(Title));
         Raise(nameof(Zoom));
         Raise(nameof(ZoomText));
@@ -1452,6 +1495,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Raise(nameof(HasSelectedAnnotation));
         Raise(nameof(ActiveEditor));
         Raise(nameof(HasActiveEditor));
+        Raise(nameof(AreaSelection));
+        Raise(nameof(HasAreaSelection));
         Raise(nameof(AnnotationHint));
         CommandManager.InvalidateRequerySuggested();
 
@@ -1527,6 +1572,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         finally
         {
             _updatingCurrentFromScroll = false;
+        }
+
+        if (tab.AreaSelection is { } area)
+        {
+            var stillPresent = area.PageIndex >= 0
+                && area.PageIndex < tab.Pages.Count
+                && ReferenceEquals(tab.Pages[area.PageIndex].AreaSelection, area);
+            if (!stillPresent || (modifiedSet is not null && modifiedSet.Contains(area.PageIndex)))
+                ClearAreaSelection(tab);
         }
 
         if (_isAnnotationMode)
@@ -1700,6 +1754,123 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _updatingCurrentFromScroll = true;
         try { CurrentPageIndex = index; }
         finally { _updatingCurrentFromScroll = false; }
+    }
+
+    // ---- Seleção de área ----
+
+    /// <summary>
+    /// Define ou atualiza o retângulo de seleção de área (coordenadas em pontos do PDF) na página indicada.
+    /// Garante que apenas uma página do documento ativo tenha seleção por vez.
+    /// </summary>
+    public void UpdateAreaSelection(
+        int pageIndex,
+        double leftPoints,
+        double topPoints,
+        double widthPoints,
+        double heightPoints,
+        bool isDragging = true)
+    {
+        if (_activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
+
+        var page = tab.Pages[pageIndex];
+        var left = Math.Clamp(leftPoints, 0, page.WidthPoints);
+        var top = Math.Clamp(topPoints, 0, page.HeightPoints);
+        var right = Math.Clamp(leftPoints + Math.Max(0, widthPoints), left, page.WidthPoints);
+        var bottom = Math.Clamp(topPoints + Math.Max(0, heightPoints), top, page.HeightPoints);
+        var width = right - left;
+        var height = bottom - top;
+
+        if (tab.AreaSelection is { } current && current.PageIndex == pageIndex)
+        {
+            current.UpdateBounds(left, top, width, height, page.HeightPoints, isDragging);
+            return;
+        }
+
+        if (tab.AreaSelection is { } previous && previous.PageIndex >= 0 && previous.PageIndex < tab.Pages.Count)
+            tab.Pages[previous.PageIndex].AreaSelection = null;
+
+        var selection = new PageAreaSelectionViewModel(
+            pageIndex, left, top, width, height, page.HeightPoints, tab.Zoom, isDragging);
+        tab.AreaSelection = selection;
+        page.AreaSelection = selection;
+
+        Raise(nameof(AreaSelection));
+        Raise(nameof(HasAreaSelection));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Conclui o arrasto da seleção de área, descartando cliques acidentais muito pequenos.</summary>
+    public void FinishAreaSelection(double minDisplaySize = 4.0)
+    {
+        if (_activeTab?.AreaSelection is not { } area) return;
+
+        if (area.DisplayWidth < minDisplaySize || area.DisplayHeight < minDisplaySize)
+        {
+            ClearAreaSelection();
+            return;
+        }
+
+        area.IsDragging = false;
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Remove a seleção de área atual da aba ativa.</summary>
+    public void ClearAreaSelection()
+    {
+        if (_activeTab is not { } tab) return;
+        ClearAreaSelection(tab);
+    }
+
+    private void ClearAreaSelection(DocumentTabViewModel tab)
+    {
+        if (tab.AreaSelection is not { } area) return;
+
+        if (area.PageIndex >= 0 && area.PageIndex < tab.Pages.Count)
+            tab.Pages[area.PageIndex].AreaSelection = null;
+        tab.AreaSelection = null;
+
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(AreaSelection));
+            Raise(nameof(HasAreaSelection));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>
+    /// Renderiza a área selecionada em alta resolução e envia a imagem para a área de transferência
+    /// através de <see cref="CopyImageToClipboard"/>.
+    /// </summary>
+    public async Task<bool> CopySelectedAreaAsync()
+    {
+        if (_activeTab is not { } tab || tab.AreaSelection is not { } area || _isBusy)
+            return false;
+        if (area.Width <= 0 || area.Height <= 0)
+            return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var displayScale = tab.Zoom * PageViewModel.DipPerPoint * _dpiScale;
+            var scale = Math.Max(displayScale, AreaCopyMinDpi / 72.0);
+            var bitmap = await tab.Images.RenderAreaAsync(
+                area.PageIndex, area.Left, area.Top, area.Width, area.Height, scale);
+
+            CopyImageToClipboard?.Invoke(bitmap);
+            StatusNotificationRequested?.Invoke("Área copiada como imagem para a área de transferência.");
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ErrorOccurred?.Invoke($"Não foi possível copiar a área selecionada.\n\n{ex.Message}");
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
     }
 
     // ---- Zoom ----

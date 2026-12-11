@@ -42,6 +42,7 @@ public sealed class PageViewModel : ObservableObject
     private ImageSource? _thumbnail;
     private bool _isSelected;
     private ActiveTextEditorViewModel? _activeEditor;
+    private PageAreaSelectionViewModel? _areaSelection;
 
     public PageViewModel(int index, PdfPageSize size, IPageImageProvider provider)
     {
@@ -110,6 +111,19 @@ public sealed class PageViewModel : ObservableObject
 
     public bool HasActiveEditor => _activeEditor is not null;
 
+    /// <summary>Área retangular selecionada sobre esta página, ou <c>null</c>.</summary>
+    public PageAreaSelectionViewModel? AreaSelection
+    {
+        get => _areaSelection;
+        internal set
+        {
+            if (!Set(ref _areaSelection, value)) return;
+            Raise(nameof(HasAreaSelection));
+        }
+    }
+
+    public bool HasAreaSelection => _areaSelection is not null;
+
     /// <summary>Substitui as anotações de texto exibidas sobre esta página.</summary>
     public void SetAnnotations(IReadOnlyList<FreeTextAnnotation> items)
     {
@@ -127,6 +141,7 @@ public sealed class PageViewModel : ObservableObject
         foreach (var annotation in Annotations)
             annotation.ApplyZoom(zoom);
         _activeEditor?.ApplyZoom(zoom);
+        _areaSelection?.ApplyZoom(zoom);
         _pageSlot.Refresh(delayMilliseconds: 150);
     }
 
@@ -146,6 +161,8 @@ public sealed class PageViewModel : ObservableObject
             annotation.PageIndex = newIndex;
         if (_activeEditor is not null)
             _activeEditor.PageIndex = newIndex;
+        if (_areaSelection is not null)
+            _areaSelection.PageIndex = newIndex;
 
         _pageSlot.OnIndexChanged();
         _thumbnailSlot.OnIndexChanged();
@@ -178,6 +195,11 @@ public sealed class PageViewModel : ObservableObject
             _activeEditor.PageIndex = newIndex;
             _activeEditor.ApplyZoom(zoom);
         }
+        if (_areaSelection is not null)
+        {
+            _areaSelection.PageIndex = newIndex;
+            _areaSelection.ApplyZoom(zoom);
+        }
 
         InvalidateImages();
     }
@@ -205,6 +227,7 @@ public sealed class PageViewModel : ObservableObject
     public void Shutdown()
     {
         ActiveEditor = null;
+        AreaSelection = null;
         Annotations.Clear();
         _pageSlot.Deactivate();
         _thumbnailSlot.Deactivate();

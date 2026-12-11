@@ -40,4 +40,36 @@ public sealed class PageImageRenderer
             _gate.Release();
         }
     }
+
+    /// <summary>
+    /// Renderiza apenas uma área retangular da página (em pontos do PDF) como imagem WPF congelada.
+    /// </summary>
+    public async Task<BitmapSource> RenderAreaAsync(
+        int pageIndex,
+        double leftPoints,
+        double topPoints,
+        double widthPoints,
+        double heightPoints,
+        double scale,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await Task.Run(() =>
+            {
+                var cropped = _document.RenderPageArea(
+                    pageIndex, leftPoints, topPoints, widthPoints, heightPoints, scale);
+                var bitmap = BitmapSource.Create(
+                    cropped.PixelWidth, cropped.PixelHeight, 96, 96, PixelFormats.Bgr32, null, cropped.Bgra, cropped.Stride);
+                bitmap.Freeze();
+                return bitmap;
+            }, CancellationToken.None);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 }

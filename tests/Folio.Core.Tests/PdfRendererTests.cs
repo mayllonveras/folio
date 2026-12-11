@@ -260,4 +260,55 @@ public sealed class PdfRendererTests : IDisposable
         var invalidEx = Assert.Throws<PdfOpenException>(() => PdfRenderer.Open("não é pdf"u8));
         Assert.Equal(PdfOpenFailure.InvalidFormat, invalidEx.Failure);
     }
+
+    [Fact]
+    public void Crop_ExtractsExactPixelSubregion()
+    {
+        // Imagem 4x4 com um pixel azul em (2, 1).
+        var bgra = new byte[4 * 4 * 4];
+        var blueIndex = (1 * 4 + 2) * 4;
+        bgra[blueIndex] = 255;
+        bgra[blueIndex + 3] = 255;
+        var page = new RenderedPage(4, 4, bgra);
+
+        var cropped = page.Crop(1, 1, 2, 2);
+
+        Assert.Equal(2, cropped.PixelWidth);
+        Assert.Equal(2, cropped.PixelHeight);
+        Assert.Equal((255, 0, 0, 255), Pixel(cropped, 1, 0));
+    }
+
+    [Fact]
+    public void RenderArea_RendersSelectedRegionInPdfPoints()
+    {
+        // CreatePdf desenha um quadrado vermelho de 100x100 pt em (0,0) e deixa o resto branco.
+        var path = CreatePdf("area.pdf", (200, 200));
+        using var renderer = PdfRenderer.Open(path);
+
+        var redArea = renderer.RenderArea(0, 10, 10, 40, 30, scale: 2.0);
+        Assert.Equal(80, redArea.PixelWidth);
+        Assert.Equal(60, redArea.PixelHeight);
+        var redPixel = Pixel(redArea, 40, 30);
+        Assert.True(redPixel.R > 200 && redPixel.G < 60 && redPixel.B < 60);
+
+        var whiteArea = renderer.RenderArea(0, 120, 120, 50, 50, scale: 2.0);
+        Assert.Equal(100, whiteArea.PixelWidth);
+        Assert.Equal(100, whiteArea.PixelHeight);
+        var whitePixel = Pixel(whiteArea, 50, 50);
+        Assert.True(whitePixel.R > 240 && whitePixel.G > 240 && whitePixel.B > 240);
+    }
+
+    [Fact]
+    public void RenderArea_ClampsToPageBoundsAndRejectsInvalidSize()
+    {
+        var path = CreatePdf("clamp.pdf", (200, 200));
+        using var renderer = PdfRenderer.Open(path);
+
+        var clamped = renderer.RenderArea(0, 150, 150, 100, 100, scale: 1.0);
+        Assert.Equal(50, clamped.PixelWidth);
+        Assert.Equal(50, clamped.PixelHeight);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => renderer.RenderArea(0, 0, 0, 0, 10, 1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => renderer.RenderArea(0, 0, 0, 10, -5, 1.0));
+    }
 }

@@ -25,6 +25,9 @@ public partial class MainWindow : Window
     private double _dragStartTop;
     private double _dragStartWidth;
     private bool _isResizingAnnotation;
+    private int _areaSelectionPageIndex = -1;
+    private Point _areaDragStartPoints;
+    private CancellationTokenSource? _statusNotificationCts;
     private XpsDocumentWriter? _printWriter;
 
     public MainWindow()
@@ -38,7 +41,9 @@ public partial class MainWindow : Window
         _viewModel.UnsavedChangesPrompt = ConfirmUnsavedChanges;
         _viewModel.CloseWindowPrompt = ConfirmCloseWindow;
         _viewModel.PrintHandler = PrintAsync;
+        _viewModel.CopyImageToClipboard = Clipboard.SetImage;
         _viewModel.ErrorOccurred += ShowError;
+        _viewModel.StatusNotificationRequested += ShowTransientStatus;
         _viewModel.ScrollToOffsetRequested += OnScrollToOffsetRequested;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
@@ -51,6 +56,7 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.RedoCommand, Key.Z, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.RedoCommand, Key.Y);
         AddKeyBinding(_viewModel.ToggleAnnotationModeCommand, Key.A, ModifierKeys.Control | ModifierKeys.Shift);
+        AddKeyBinding(_viewModel.ToggleAreaSelectionModeCommand, Key.C, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.InsertBlankPageCommand, Key.B, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.OemPlus);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.Add);
@@ -63,7 +69,12 @@ public partial class MainWindow : Window
 
         PreviewKeyDown += Window_PreviewKeyDown;
         Loaded += OnLoaded;
-        Closed += (_, _) => _viewModel.Dispose();
+        Closed += (_, _) =>
+        {
+            _statusNotificationCts?.Cancel();
+            _statusNotificationCts?.Dispose();
+            _viewModel.Dispose();
+        };
     }
 
     private void AddKeyBinding(ICommand command, Key key, ModifierKeys modifiers = ModifierKeys.Control)
@@ -305,7 +316,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && _printWriter is not null)
         {
@@ -313,6 +324,33 @@ public partial class MainWindow : Window
             ShowPrintStatus("Cancelando a impressão…");
             e.Handled = true;
             return;
+        }
+
+        if (Keyboard.FocusedElement is not TextBox)
+        {
+            if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control && _viewModel.HasAreaSelection)
+            {
+                e.Handled = true;
+                await _viewModel.CopySelectedAreaAsync();
+                return;
+            }
+
+            if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                if (_viewModel.HasAreaSelection)
+                {
+                    _viewModel.ClearAreaSelection();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (_viewModel.IsAreaSelectionMode)
+                {
+                    _viewModel.IsAreaSelectionMode = false;
+                    e.Handled = true;
+                    return;
+                }
+            }
         }
 
         // Enquanto digita na caixa de texto, Ctrl+Z/Ctrl+Y pertencem ao próprio TextBox;
@@ -327,8 +365,36 @@ public partial class MainWindow : Window
 
     private void ShowPrintStatus(string? text)
     {
+        if (text is not null)
+            _statusNotificationCts?.Cancel();
+
         PrintStatusText.Text = text ?? "";
         PrintStatusText.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void ShowTransientStatus(string text)
+    {
+        if (_printWriter is not null) return;
+
+        _statusNotificationCts?.Cancel();
+        _statusNotificationCts?.Dispose();
+        var cts = _statusNotificationCts = new CancellationTokenSource();
+
+        PrintStatusText.Text = text;
+        PrintStatusText.Visibility = Visibility.Visible;
+
+        try
+        {
+            await Task.Delay(3000, cts.Token);
+            if (_printWriter is null && ReferenceEquals(_statusNotificationCts, cts))
+            {
+                PrintStatusText.Text = "";
+                PrintStatusText.Visibility = Visibility.Collapsed;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     // ---- Arrastar e soltar ----
@@ -674,6 +740,61 @@ public partial class MainWindow : Window
         e.Handled = true; // Ctrl + roda do mouse muda o zoom em vez de rolar
         if (e.Delta > 0) _viewModel.ZoomIn();
         else if (e.Delta < 0) _viewModel.ZoomOut();
+    }
+
+    // ---- Seleção de área na página ----
+
+    private void AreaSelectionCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Canvas canvas || canvas.DataContext is not PageViewModel page) return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        var pos = e.GetPosition(canvas);
+        var xPt = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
+        var yPt = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
+
+        _areaSelectionPageIndex = page.Index;
+        _areaDragStartPoints = new Point(xPt, yPt);
+        _viewModel.UpdateAreaSelection(page.Index, xPt, yPt, 0, 0, isDragging: true);
+
+        canvas.CaptureMouse();
+        PageScroller.Focus();
+        e.Handled = true;
+    }
+
+    private void AreaSelectionCanvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not Canvas canvas || !canvas.IsMouseCaptured || canvas.DataContext is not PageViewModel page)
+            return;
+        if (page.Index != _areaSelectionPageIndex)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        var pos = e.GetPosition(canvas);
+        var currentX = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
+        var currentY = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
+
+        var left = Math.Min(_areaDragStartPoints.X, currentX);
+        var top = Math.Min(_areaDragStartPoints.Y, currentY);
+        var width = Math.Abs(currentX - _areaDragStartPoints.X);
+        var height = Math.Abs(currentY - _areaDragStartPoints.Y);
+
+        _viewModel.UpdateAreaSelection(page.Index, left, top, width, height, isDragging: true);
+    }
+
+    private void AreaSelectionCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Canvas canvas || !canvas.IsMouseCaptured)
+            return;
+
+        canvas.ReleaseMouseCapture();
+        _areaSelectionPageIndex = -1;
+        _viewModel.FinishAreaSelection();
+        e.Handled = true;
     }
 
     private void OnScrollToOffsetRequested(double verticalOffset, double? horizontalOffset)

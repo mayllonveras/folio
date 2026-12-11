@@ -1,0 +1,119 @@
+using System.Windows.Media.Imaging;
+using Folio.App.ViewModels;
+
+namespace Folio.App.Tests;
+
+public sealed class MainViewModelAreaSelectionTests : IDisposable
+{
+    private readonly TempPdfs _pdfs = new();
+
+    public void Dispose() => _pdfs.Dispose();
+
+    [Fact]
+    public async Task ToggleAreaSelectionMode_IsMutuallyExclusiveWithAnnotationModeAndClearsOnExit()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
+
+        vm.IsAnnotationMode = true;
+        Assert.True(vm.IsAnnotationMode);
+        Assert.False(vm.IsAreaSelectionMode);
+
+        vm.IsAreaSelectionMode = true;
+        Assert.True(vm.IsAreaSelectionMode);
+        Assert.True(vm.IsAreaSelectionActive);
+        Assert.False(vm.IsAnnotationMode);
+
+        vm.UpdateAreaSelection(0, 10, 20, 80, 60, isDragging: false);
+        Assert.True(vm.HasAreaSelection);
+        Assert.True(vm.Pages[0].HasAreaSelection);
+
+        vm.IsAreaSelectionMode = false;
+        Assert.False(vm.HasAreaSelection);
+        Assert.False(vm.Pages[0].HasAreaSelection);
+    }
+
+    [Fact]
+    public async Task UpdateAreaSelection_ClampsToPageBoundsAndOnlyOnePageSelectedAtATime()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300), (200, 300)));
+        vm.IsAreaSelectionMode = true;
+
+        vm.UpdateAreaSelection(0, -10, -5, 250, 350, isDragging: true);
+        Assert.NotNull(vm.AreaSelection);
+        Assert.Equal(0, vm.AreaSelection!.Left);
+        Assert.Equal(0, vm.AreaSelection.Top);
+        Assert.Equal(200, vm.AreaSelection.Width);
+        Assert.Equal(300, vm.AreaSelection.Height);
+
+        vm.UpdateAreaSelection(1, 20, 30, 50, 40, isDragging: false);
+        Assert.False(vm.Pages[0].HasAreaSelection);
+        Assert.True(vm.Pages[1].HasAreaSelection);
+        Assert.Equal(1, vm.AreaSelection!.PageIndex);
+    }
+
+    [Fact]
+    public async Task FinishAreaSelection_DiscardsTinyClicksAndKeepsRealSelections()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
+        vm.SetZoom(1.0, keepAnchor: false);
+        vm.IsAreaSelectionMode = true;
+
+        vm.UpdateAreaSelection(0, 10, 10, 1, 1, isDragging: true);
+        vm.FinishAreaSelection();
+        Assert.False(vm.HasAreaSelection);
+
+        vm.UpdateAreaSelection(0, 10, 10, 60, 40, isDragging: true);
+        vm.FinishAreaSelection();
+        Assert.True(vm.HasAreaSelection);
+        Assert.False(vm.AreaSelection!.IsDragging);
+        Assert.True(vm.AreaSelection.ShowActionBar);
+    }
+
+    [Fact]
+    public async Task AreaSelection_ScalesWithZoomAndUpdatesActionBarPosition()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
+        vm.SetZoom(1.5, keepAnchor: false);
+        vm.IsAreaSelectionMode = true;
+
+        vm.UpdateAreaSelection(0, 10, 20, 40, 30, isDragging: false);
+        var selection = vm.AreaSelection!;
+        Assert.Equal(10 * 1.5 * PageViewModel.DipPerPoint, selection.DisplayLeft, 3);
+        Assert.Equal(20 * 1.5 * PageViewModel.DipPerPoint, selection.DisplayTop, 3);
+        Assert.Equal(40 * 1.5 * PageViewModel.DipPerPoint, selection.DisplayWidth, 3);
+        Assert.Equal(30 * 1.5 * PageViewModel.DipPerPoint, selection.DisplayHeight, 3);
+        Assert.True(selection.ActionBarTop > selection.DisplayTop + selection.DisplayHeight);
+
+        // Perto do rodapé da página, a barra flutuante sobe para cima da seleção.
+        vm.UpdateAreaSelection(0, 10, 260, 40, 35, isDragging: false);
+        Assert.True(selection.ActionBarTop < selection.DisplayTop);
+    }
+
+    [Fact]
+    public async Task CopySelectedAreaAsync_RendersHighResCroppedBitmapAndNotifies()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
+        vm.IsAreaSelectionMode = true;
+        vm.UpdateAreaSelection(0, 0, 0, 40, 30, isDragging: false);
+
+        BitmapSource? copied = null;
+        string? status = null;
+        vm.CopyImageToClipboard = bmp => copied = bmp;
+        vm.StatusNotificationRequested += msg => status = msg;
+
+        var ok = await vm.CopySelectedAreaAsync();
+
+        Assert.True(ok);
+        Assert.NotNull(copied);
+        var expectedWidth = (int)Math.Round(40 * (MainViewModel.AreaCopyMinDpi / 72.0));
+        var expectedHeight = (int)Math.Round(30 * (MainViewModel.AreaCopyMinDpi / 72.0));
+        Assert.InRange(copied!.PixelWidth, expectedWidth - 1, expectedWidth + 1);
+        Assert.InRange(copied.PixelHeight, expectedHeight - 1, expectedHeight + 1);
+        Assert.False(string.IsNullOrWhiteSpace(status));
+    }
+}
