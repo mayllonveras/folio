@@ -52,11 +52,11 @@ public sealed class MainViewModelEditingTests : IDisposable
     /// <summary>As posições das páginas seguem a regra: a primeira a 16 e cada uma logo depois da anterior + 16.</summary>
     private static void AssertConsistentLayout(MainViewModel vm)
     {
-        var expectedTop = MainViewModel.PageGap;
+        var expectedTop = PageLayout.PageGap;
         foreach (var page in vm.Pages)
         {
             Assert.Equal(expectedTop, page.Top, 3);
-            expectedTop += page.DisplayHeight + MainViewModel.PageGap;
+            expectedTop += page.DisplayHeight + PageLayout.PageGap;
         }
     }
 
@@ -119,7 +119,7 @@ public sealed class MainViewModelEditingTests : IDisposable
 
         await document.RemovePagesAsync(new[] { 0, 1, 2, 3, 4, 5 });
 
-        var contentHeight = vm.Pages.Sum(p => p.DisplayHeight + MainViewModel.PageGap) + MainViewModel.PageGap;
+        var contentHeight = vm.Pages.Sum(p => p.DisplayHeight + PageLayout.PageGap) + PageLayout.PageGap;
         Assert.NotNull(requestedOffset);
         Assert.InRange(requestedOffset!.Value, 0, Math.Max(0, contentHeight - 700) + 0.001);
     }
