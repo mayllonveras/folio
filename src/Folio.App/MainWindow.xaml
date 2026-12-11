@@ -556,7 +556,7 @@
                                                 Background="{StaticResource AccentBrush}"
                                                 BorderBrush="White" BorderThickness="1.5"
                                                 Cursor="SizeNWSE" Tag="TopLeft"
-                                                Visibility="{Binding AreaSelection.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                Visibility="{Binding AreaSelection.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
                                                 MouseLeftButtonDown="AreaResizeHandle_MouseLeftButtonDown"
                                                 MouseMove="AreaResizeHandle_MouseMove"
                                                 MouseLeftButtonUp="AreaResizeHandle_MouseLeftButtonUp"/>
@@ -566,7 +566,7 @@
                                                 Background="{StaticResource AccentBrush}"
                                                 BorderBrush="White" BorderThickness="1.5"
                                                 Cursor="SizeNESW" Tag="TopRight"
-                                                Visibility="{Binding AreaSelection.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                Visibility="{Binding AreaSelection.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
                                                 MouseLeftButtonDown="AreaResizeHandle_MouseLeftButtonDown"
                                                 MouseMove="AreaResizeHandle_MouseMove"
                                                 MouseLeftButtonUp="AreaResizeHandle_MouseLeftButtonUp"/>
@@ -576,7 +576,7 @@
                                                 Background="{StaticResource AccentBrush}"
                                                 BorderBrush="White" BorderThickness="1.5"
                                                 Cursor="SizeNESW" Tag="BottomLeft"
-                                                Visibility="{Binding AreaSelection.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                Visibility="{Binding AreaSelection.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
                                                 MouseLeftButtonDown="AreaResizeHandle_MouseLeftButtonDown"
                                                 MouseMove="AreaResizeHandle_MouseMove"
                                                 MouseLeftButtonUp="AreaResizeHandle_MouseLeftButtonUp"/>
@@ -586,7 +586,7 @@
                                                 Background="{StaticResource AccentBrush}"
                                                 BorderBrush="White" BorderThickness="1.5"
                                                 Cursor="SizeNWSE" Tag="BottomRight"
-                                                Visibility="{Binding AreaSelection.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
+                                                Visibility="{Binding AreaSelection.ShowHandles, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}"
                                                 MouseLeftButtonDown="AreaResizeHandle_MouseLeftButtonDown"
                                                 MouseMove="AreaResizeHandle_MouseMove"
                                                 MouseLeftButtonUp="AreaResizeHandle_MouseLeftButtonUp"/>

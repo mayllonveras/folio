@@ -36,6 +36,7 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
     private double _viewportHeight;
     private double _pageTop;
     private bool _isDragging;
+    private bool _isResizing;
 
     public PageAreaSelectionViewModel(
         int pageIndex,
@@ -49,7 +50,8 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
         double scrollOffset,
         double viewportHeight,
         double pageTop,
-        bool isDragging)
+        bool isDragging,
+        bool isResizing = false)
     {
         _pageIndex = pageIndex;
         _left = left;
@@ -63,6 +65,7 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
         _viewportHeight = viewportHeight;
         _pageTop = pageTop;
         _isDragging = isDragging;
+        _isResizing = isResizing;
     }
 
     public int PageIndex
@@ -83,11 +86,19 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
         internal set
         {
             if (Set(ref _isDragging, value))
+            {
+                if (!value)
+                    _isResizing = false;
                 Raise(nameof(ShowActionBar));
+                Raise(nameof(ShowHandles));
+            }
         }
     }
 
     public bool ShowActionBar => !_isDragging && DisplayWidth >= 4 && DisplayHeight >= 4;
+
+    /// <summary>Mantém as alças visíveis durante o redimensionamento para não perder a captura do mouse.</summary>
+    public bool ShowHandles => _isResizing || (!_isDragging && DisplayWidth >= 4 && DisplayHeight >= 4);
 
     public double DisplayLeft => _left * _zoom * PageViewModel.DipPerPoint;
     public double DisplayTop => _top * _zoom * PageViewModel.DipPerPoint;
@@ -112,7 +123,8 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
         double height,
         double pageWidthPoints,
         double pageHeightPoints,
-        bool isDragging)
+        bool isDragging,
+        bool isResizing = false)
     {
         _left = left;
         _top = top;
@@ -121,6 +133,7 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
         _pageWidthPoints = pageWidthPoints;
         _pageHeightPoints = pageHeightPoints;
         _isDragging = isDragging;
+        _isResizing = isResizing;
         RaiseGeometry();
     }
 
@@ -224,5 +237,6 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
         Raise(nameof(ActionBarTop));
         Raise(nameof(IsDragging));
         Raise(nameof(ShowActionBar));
+        Raise(nameof(ShowHandles));
     }
 }
