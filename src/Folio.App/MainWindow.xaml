@@ -245,7 +245,8 @@
                          PreviewKeyDown="ThumbnailList_PreviewKeyDown"
                          ItemContainerStyle="{StaticResource ThumbnailItemStyle}"
                          Background="Transparent" BorderThickness="0"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingPanel.ScrollUnit="Pixel">
                     <ListBox.ContextMenu>
                         <ContextMenu>
                             <MenuItem Header="Inserir página em branco depois"
