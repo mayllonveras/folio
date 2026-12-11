@@ -327,7 +327,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool IsAreaSelectionActive => _isAreaSelectionMode && HasDocument;
+    public bool IsAreaSelectionActive => (_isAreaSelectionMode || HasAreaSelection) && HasDocument;
 
     public PageAreaSelectionViewModel? AreaSelection => _activeTab?.AreaSelection;
 
@@ -1853,6 +1853,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         Raise(nameof(AreaSelection));
         Raise(nameof(HasAreaSelection));
+        Raise(nameof(IsAreaSelectionActive));
         CommandManager.InvalidateRequerySuggested();
     }
 
@@ -1934,6 +1935,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             Raise(nameof(AreaSelection));
             Raise(nameof(HasAreaSelection));
+            Raise(nameof(IsAreaSelectionActive));
             CommandManager.InvalidateRequerySuggested();
         }
     }
@@ -1959,6 +1961,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 area.PageIndex, area.Left, area.Top, area.Width, area.Height, scale);
 
             CopyImageToClipboard?.Invoke(bitmap);
+            ClearAreaSelection(tab);
             StatusNotificationRequested?.Invoke("Área copiada como imagem para a área de transferência.");
             return true;
         }

@@ -115,6 +115,29 @@ public sealed class MainViewModelAreaSelectionTests : IDisposable
         Assert.InRange(copied!.PixelWidth, expectedWidth - 1, expectedWidth + 1);
         Assert.InRange(copied.PixelHeight, expectedHeight - 1, expectedHeight + 1);
         Assert.False(string.IsNullOrWhiteSpace(status));
+        Assert.False(vm.HasAreaSelection);
+        Assert.Null(vm.AreaSelection);
+    }
+
+    [Fact]
+    public async Task AreaSelection_WithoutToggleMode_ActivatesWhileSelectionExistsAndClearsOnCopy()
+    {
+        using var vm = new MainViewModel();
+        await vm.OpenAsync(_pdfs.Create("a.pdf", (200, 300)));
+        Assert.False(vm.IsAreaSelectionMode);
+        Assert.False(vm.IsAreaSelectionActive);
+
+        vm.UpdateAreaSelection(0, 10, 20, 40, 30, isDragging: false);
+        Assert.False(vm.IsAreaSelectionMode);
+        Assert.True(vm.HasAreaSelection);
+        Assert.True(vm.IsAreaSelectionActive);
+
+        vm.CopyImageToClipboard = _ => { };
+        var ok = await vm.CopySelectedAreaAsync();
+
+        Assert.True(ok);
+        Assert.False(vm.HasAreaSelection);
+        Assert.False(vm.IsAreaSelectionActive);
     }
 
     [Fact]
