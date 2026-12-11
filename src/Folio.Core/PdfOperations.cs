@@ -90,9 +90,16 @@ public static class PdfOperations
         using var target = Open(targetBytes, PdfDocumentOpenMode.Modify);
         ValidateInsertIndex(target, atIndex);
 
-        var position = atIndex;
-        foreach (var index in sourceIndexes)
-            target.InsertPage(position++, source.Pages[index]);
+        try
+        {
+            var position = atIndex;
+            foreach (var index in sourceIndexes)
+                target.InsertPage(position++, source.Pages[index]);
+        }
+        catch (Exception ex) when (IsPdfSharpFailure(ex))
+        {
+            throw Wrap(ex);
+        }
 
         return SaveToBytes(target);
     }
@@ -127,15 +134,41 @@ public static class PdfOperations
             ? new MemoryStream(segment.Array, segment.Offset, segment.Count, writable: false)
             : new MemoryStream(bytes.ToArray(), writable: false);
 
-        return PdfReader.Open(stream, mode);
+        try
+        {
+            return PdfReader.Open(stream, mode);
+        }
+        catch (Exception ex) when (IsPdfSharpFailure(ex))
+        {
+            throw Wrap(ex);
+        }
     }
 
     private static byte[] SaveToBytes(PdfDocument document)
     {
-        using var buffer = new MemoryStream();
-        document.Save(buffer, closeStream: false);
-        return buffer.ToArray();
+        try
+        {
+            using var buffer = new MemoryStream();
+            document.Save(buffer, closeStream: false);
+            return buffer.ToArray();
+        }
+        catch (Exception ex) when (IsPdfSharpFailure(ex))
+        {
+            throw Wrap(ex);
+        }
     }
+
+    /// <summary>
+    /// Falhas do PDFsharp ao ler, copiar páginas ou gravar um PDF que ele não consegue processar (em testes com
+    /// PDFs reais apareceram <see cref="NotImplementedException"/> e erros de leitura de conteúdo). Nossas próprias
+    /// validações lançam <see cref="ArgumentException"/> e <see cref="InvalidOperationException"/> antes de chegar aqui.
+    /// </summary>
+    private static bool IsPdfSharpFailure(Exception ex)
+        => ex is not (OutOfMemoryException or OperationCanceledException or PdfOpenException or PdfEditException);
+
+    private static PdfEditException Wrap(Exception ex)
+        => new("Não foi possível editar este PDF: ele usa um recurso que o Folio ainda não consegue processar. " +
+               "O arquivo aberto não foi alterado.", ex);
 
     private static void ValidatePageIndex(PdfDocument document, int index, string paramName)
     {

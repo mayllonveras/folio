@@ -213,7 +213,7 @@ public sealed class PdfRenderer : IDisposable
     }
 
     /// <summary>Traduz o código de erro do PDFium (FPDF_ERR_*).</summary>
-    private static PdfOpenException Describe(uint errorCode) => errorCode switch
+    internal static PdfOpenException Describe(uint errorCode) => errorCode switch
     {
         2 => new PdfOpenException(PdfOpenFailure.Unreadable, "O arquivo não pôde ser aberto."),
         3 => new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo não é um PDF válido ou está corrompido."),

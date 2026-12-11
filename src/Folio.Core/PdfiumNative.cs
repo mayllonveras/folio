@@ -62,4 +62,39 @@ internal static class PdfiumNative
     [DllImport(Library)]
     public static extern void FPDF_RenderPageBitmap(
         IntPtr bitmap, IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
+
+    // ---- Edição de páginas (usada pelo PdfiumEditor) ----
+
+    /// <summary>Remove a página do documento. O documento precisa ter sido carregado com FPDF_LoadMemDocument.</summary>
+    [DllImport(Library)] public static extern void FPDFPage_Delete(IntPtr document, int pageIndex);
+
+    /// <summary>Cria uma página vazia, em branco, na posição indicada. O chamador deve fechá-la com FPDF_ClosePage.</summary>
+    [DllImport(Library)] public static extern IntPtr FPDFPage_New(IntPtr document, int pageIndex, double width, double height);
+
+    /// <summary>
+    /// Copia páginas de <paramref name="source"/> para <paramref name="destination"/> a partir de <paramref name="index"/>.
+    /// Devolve zero em caso de falha. <paramref name="length"/> é um "unsigned long" (32 bits no Windows).
+    /// </summary>
+    [DllImport(Library)]
+    public static extern unsafe int FPDF_ImportPagesByIndex(
+        IntPtr destination, IntPtr source, int* pageIndices, uint length, int index);
+
+    /// <summary>Grava o documento inteiro chamando <see cref="FileWrite.WriteBlock"/> com cada bloco de bytes.</summary>
+    [DllImport(Library)]
+    public static extern unsafe int FPDF_SaveAsCopy(IntPtr document, FileWrite* fileWrite, uint flags);
+
+    /// <summary>Grava o arquivo inteiro de novo, sem acrescentar uma atualização incremental no fim.</summary>
+    public const uint SaveNoIncremental = 2;
+
+    /// <summary>
+    /// Estrutura FPDF_FILEWRITE do PDFium: as duas primeiras partes são o contrato nativo; <see cref="Context"/>
+    /// vem depois e é nosso (o PDFium devolve o ponteiro da estrutura inteira ao callback).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct FileWrite
+    {
+        public int Version;
+        public delegate* unmanaged[Cdecl]<FileWrite*, void*, uint, int> WriteBlock;
+        public IntPtr Context;
+    }
 }

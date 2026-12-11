@@ -218,9 +218,11 @@ public sealed class PageViewModel : ObservableObject
 
         public void OnIndexChanged()
         {
-            // Se já temos o bitmap pronto, o conteúdo da página não mudou. Só reinicia uma
-            // renderização ainda pendente que possa ter capturado o índice anterior.
-            if (_active && !_hasImage && _cts is not null)
+            // Se já temos o bitmap pronto e nada em andamento, o conteúdo da página não mudou e a imagem
+            // continua valendo. Mas qualquer renderização em andamento (inclusive uma nova escala, mesmo com
+            // imagem já pronta) foi pedida com o índice anterior e, ao terminar, mostraria outra página do
+            // documento já editado: cancela e refaz com o índice novo. A imagem antiga segue na tela até lá.
+            if (_active && _cts is not null)
             {
                 _cts.Cancel();
                 _cts = null;
