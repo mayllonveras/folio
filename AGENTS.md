@@ -107,7 +107,7 @@ script o renomeia. O `abrir-folio.bat` só atualiza, compila em Release e abre o
 ### Atalhos
 
 Ctrl+O abrir · Ctrl+S salvar · Ctrl+Shift+S salvar como · Ctrl+P imprimir (Esc cancela) · Ctrl+Shift+A barra de anotação · Ctrl++ / Ctrl+- zoom · Ctrl+0 tamanho real · Ctrl+9 ajustar largura · Ctrl+roda do mouse zoom ·
-Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação selecionada · arrastar um PDF para a janela abre.
+Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anotação ou páginas selecionadas · arrastar um PDF para a janela abre.
 
 ## Arquitetura e boas práticas
 
@@ -119,7 +119,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 
 | Para… | Arquivos, nesta ordem | Testes |
 | --- | --- | --- |
-| Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` | `PdfSharpEditorTests`, `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
+| Nova operação de página (girar, reordenar, extrair) | `IPdfEditor` → `PdfSharpEditor`, `PdfiumEditor`, `FallbackPdfEditor` → `EditableDocument` (`...Async`) → `DocumentChange.For...` (crie um novo só se `ForRemovedPages`, `ForInsertedPages` e `ForModifiedPages` não servirem) → comando no `MainViewModel` (`ReconcilePages` atualiza a lista automaticamente) | `PdfSharpEditorTests`, `EditableDocumentTests`, `RoundTripTests`, `MainViewModelEditingTests` |
 | Salvar, Salvar como, confirmação ao fechar/trocar | `AtomicFileWriter`, `PdfSaveException`, `EditableDocument` → `MainViewModel` → `MainWindow.xaml.cs`, `UnsavedChangesDialog` | `DocumentSaveTests`, `MainViewModelSavingTests` |
 | Zoom, rolagem, páginas visíveis | `PageLayout` (cálculos: posições, página numa altura, ajuste à largura, âncora do zoom, páginas ativas), `MainViewModel` (só coordena) e `MainWindow.xaml.cs` (só o que é visual) | `PageLayoutTests`, `MainViewModelViewportTests` |
 | Imagem e miniatura de uma página | `PageViewModel`, `PageImageRenderer` | `PageViewModelTests` |
@@ -127,8 +127,6 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 | Imprimir | `PrintLayout` (páginas, encaixe, resolução; sem WPF) → `PdfRenderer.Render(..., forPrinting: true)` → `PdfPrintPaginator` (uma página por vez) → `MainViewModel.PrintAsync` → `MainWindow.PrintAsync` (diálogo, `XpsDocumentWriter`, Esc cancela) | `PrintLayoutTests`, `MainViewModelPrintingTests`; impressão real: verificação manual |
 | Abrir e renderizar PDF | `PdfRenderer`, `PdfiumNative`, `PdfiumThread` | `PdfRendererTests` (rode a suíte várias vezes) |
 | Atalhos, arrastar arquivo, diálogos | `MainWindow.xaml.cs`, `MainWindow.xaml` | verificação visual |
-
-A issue #42 ainda vai simplificar o `MainViewModel`; ao concluí-la, atualize esta tabela.
 
 ### Princípios
 

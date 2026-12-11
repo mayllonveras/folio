@@ -16,8 +16,10 @@
             <Setter Property="Margin" Value="8,3"/>
             <Setter Property="Padding" Value="8,8,8,6"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
             <EventSetter Event="Loaded" Handler="ThumbnailItem_Loaded"/>
             <EventSetter Event="Unloaded" Handler="ThumbnailItem_Unloaded"/>
+            <EventSetter Event="PreviewMouseLeftButtonUp" Handler="ThumbnailItem_MouseLeftButtonUp"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
@@ -221,10 +223,19 @@
                     Visibility="{Binding IsSidebarShown, Converter={StaticResource BoolToVisibility}}">
                 <ListBox x:Name="ThumbnailList"
                          ItemsSource="{Binding Pages}"
-                         SelectedIndex="{Binding CurrentPageIndex, Mode=TwoWay}"
+                         SelectionMode="Extended"
+                         SelectionChanged="ThumbnailList_SelectionChanged"
+                         PreviewKeyDown="ThumbnailList_PreviewKeyDown"
                          ItemContainerStyle="{StaticResource ThumbnailItemStyle}"
                          Background="Transparent" BorderThickness="0"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="Remover páginas selecionadas"
+                                      InputGestureText="Delete"
+                                      Command="{Binding RemoveSelectedPagesCommand}"/>
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <StackPanel>

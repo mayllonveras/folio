@@ -279,6 +279,10 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 await _viewModel.DeleteSelectedAnnotationAsync();
                 break;
+            case Key.Delete when _viewModel.CanRemoveSelectedPages:
+                e.Handled = true;
+                await _viewModel.RemoveSelectedPagesAsync();
+                break;
             case Key.Escape when _viewModel.HasSelectedAnnotation:
                 _viewModel.SelectAnnotation(null);
                 e.Handled = true;
@@ -521,6 +525,29 @@ public partial class MainWindow : Window
     }
 
     // ---- Miniaturas ----
+
+    private void ThumbnailList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (e.AddedItems.Count > 0 && e.AddedItems[^1] is PageViewModel page && !_viewModel.IsBusy)
+            _viewModel.GoToPage(page.Index);
+    }
+
+    private void ThumbnailItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (Keyboard.Modifiers == ModifierKeys.None
+            && sender is ListBoxItem { DataContext: PageViewModel page }
+            && !_viewModel.IsBusy)
+            _viewModel.GoToPage(page.Index);
+    }
+
+    private async void ThumbnailList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None && _viewModel.SelectedPageCount > 0)
+        {
+            e.Handled = true;
+            await _viewModel.RemoveSelectedPagesAsync();
+        }
+    }
 
     private void ThumbnailItem_Loaded(object sender, RoutedEventArgs e)
     {

@@ -292,4 +292,91 @@ public sealed class MainViewModelEditingTests : IDisposable
             AssertConsistentLayout(vm);
         }
     }
+
+    // ---- seleção múltipla e remoção via ViewModel ----
+
+    [Fact]
+    public void ThumbnailSelection_IsIndependentFromCurrentPage()
+    {
+        var (vm, _) = Open(5);
+
+        vm.Pages[1].IsSelected = true;
+        vm.Pages[3].IsSelected = true;
+        vm.GoToPage(4);
+
+        Assert.Equal(4, vm.CurrentPageIndex);
+        Assert.Equal(2, vm.SelectedPageCount);
+        Assert.True(vm.Pages[1].IsSelected);
+        Assert.True(vm.Pages[3].IsSelected);
+        Assert.False(vm.Pages[4].IsSelected);
+        Assert.True(vm.CanRemoveSelectedPages);
+    }
+
+    [Fact]
+    public async Task RemoveSelectedPages_RemovesMultiplePagesAndMovesToNeighbor()
+    {
+        var (vm, _) = Open(5, withViewport: true);
+        var before = vm.Pages.ToArray();
+        vm.Pages[1].IsSelected = true;
+        vm.Pages[3].IsSelected = true;
+
+        var removed = await vm.RemoveSelectedPagesAsync();
+
+        Assert.True(removed);
+        Assert.Equal(3, vm.Pages.Count);
+        Assert.Same(before[0], vm.Pages[0]);
+        Assert.Same(before[2], vm.Pages[1]);
+        Assert.Same(before[4], vm.Pages[2]);
+        Assert.Equal(1, vm.CurrentPageIndex);
+        Assert.True(vm.Pages[1].IsSelected);
+        Assert.Equal(1, vm.SelectedPageCount);
+        AssertConsistentLayout(vm);
+    }
+
+    [Fact]
+    public async Task RemoveSelectedPages_AtTheEnd_SelectsNewLastPage()
+    {
+        var (vm, _) = Open(5);
+        vm.Pages[3].IsSelected = true;
+        vm.Pages[4].IsSelected = true;
+
+        var removed = await vm.RemoveSelectedPagesAsync();
+
+        Assert.True(removed);
+        Assert.Equal(3, vm.Pages.Count);
+        Assert.Equal(2, vm.CurrentPageIndex);
+        Assert.True(vm.Pages[2].IsSelected);
+    }
+
+    [Fact]
+    public async Task RemoveSelectedPages_WhenAllPagesAreSelected_RefusesAndReportsError()
+    {
+        var (vm, _) = Open(3);
+        string? error = null;
+        vm.ErrorOccurred += msg => error = msg;
+        foreach (var page in vm.Pages)
+            page.IsSelected = true;
+
+        Assert.False(vm.CanRemoveSelectedPages);
+        Assert.False(vm.RemoveSelectedPagesCommand.CanExecute(null));
+
+        var removed = await vm.RemoveSelectedPagesAsync();
+
+        Assert.False(removed);
+        Assert.Equal(3, vm.Pages.Count);
+        Assert.NotNull(error);
+        Assert.False(vm.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public async Task RemoveSelectedPages_WithNothingSelected_ReturnsFalse()
+    {
+        var (vm, _) = Open(3);
+
+        Assert.False(vm.CanRemoveSelectedPages);
+        var removed = await vm.RemoveSelectedPagesAsync();
+
+        Assert.False(removed);
+        Assert.Equal(3, vm.Pages.Count);
+    }
 }

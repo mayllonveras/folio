@@ -79,6 +79,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         DeleteSelectedAnnotationCommand = new RelayCommand(
             () => _ = DeleteSelectedAnnotationAsync(),
             () => HasSelectedAnnotation && !_isBusy);
+        RemoveSelectedPagesCommand = new RelayCommand(
+            () => _ = RemoveSelectedPagesAsync(),
+            () => CanRemoveSelectedPages);
         ZoomInCommand = new RelayCommand(ZoomIn, () => HasDocument);
         ZoomOutCommand = new RelayCommand(ZoomOut, () => HasDocument);
         ActualSizeCommand = new RelayCommand(() => SetZoom(1.0), () => HasDocument);
@@ -96,6 +99,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand TextToolCommand { get; }
     public ICommand EditSelectedAnnotationCommand { get; }
     public ICommand DeleteSelectedAnnotationCommand { get; }
+    public ICommand RemoveSelectedPagesCommand { get; }
     public ICommand ZoomInCommand { get; }
     public ICommand ZoomOutCommand { get; }
     public ICommand ActualSizeCommand { get; }
@@ -337,6 +341,88 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public void GoToLastPage() => GoToPage(_pages.Count - 1);
 
     public string PageIndicator => HasDocument ? $"Página {_currentPageIndex + 1} de {_pages.Count}" : "";
+
+    /// <summary>Quantidade de páginas selecionadas na barra de miniaturas.</summary>
+    public int SelectedPageCount
+    {
+        get
+        {
+            var count = 0;
+            for (var i = 0; i < _pages.Count; i++)
+            {
+                if (_pages[i].IsSelected) count++;
+            }
+
+            return count;
+        }
+    }
+
+    /// <summary>Verdadeiro quando há pelo menos uma página selecionada e ainda restará ao menos uma no documento.</summary>
+    public bool CanRemoveSelectedPages
+    {
+        get
+        {
+            if (!HasDocument || _isBusy) return false;
+            var selected = SelectedPageCount;
+            return selected > 0 && selected < _pages.Count;
+        }
+    }
+
+    /// <summary>
+    /// Remove as páginas selecionadas nas miniaturas, mantendo pelo menos uma página no documento,
+    /// e passa a seleção e a página atual para a vizinha.
+    /// </summary>
+    public async Task<bool> RemoveSelectedPagesAsync()
+    {
+        if (_document is null || _isBusy) return false;
+
+        var toRemove = new List<int>();
+        for (var i = 0; i < _pages.Count; i++)
+        {
+            if (_pages[i].IsSelected)
+                toRemove.Add(i);
+        }
+
+        if (toRemove.Count == 0) return false;
+
+        if (toRemove.Count >= _pages.Count)
+        {
+            ErrorOccurred?.Invoke("Não é possível remover todas as páginas do documento.");
+            return false;
+        }
+
+        if (_selectedAnnotation is not null && toRemove.Contains(_selectedAnnotation.PageIndex))
+            SelectAnnotation(null);
+        if (_activeEditor is not null && toRemove.Contains(_activeEditor.PageIndex))
+            CloseActiveEditorUi();
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await _document.RemovePagesAsync(toRemove);
+
+            if (_pages.Count > 0)
+            {
+                var neighborIndex = Math.Clamp(toRemove[0], 0, _pages.Count - 1);
+                _pages[neighborIndex].IsSelected = true;
+                GoToPage(neighborIndex);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            var reason = ex is PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível remover as páginas.\n\n{reason}");
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
 
     // ---- IPageImageProvider ----
 
@@ -1003,47 +1089,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         _updatingCurrentFromScroll = true;
         try
         {
-            if (change.InsertedIndexes.Count == 0
-                && change.ModifiedIndexes.Count == 0
-                && change.RemovedIndexes.Count > 0
-                && IsOrderPreserving(change.NewToOldPageMap))
-            {
-                for (var i = change.RemovedIndexes.Count - 1; i >= 0; i--)
-                {
-                    var oldIndex = change.RemovedIndexes[i];
-                    _pages[oldIndex].Shutdown();
-                    _pages.RemoveAt(oldIndex);
-                }
-
-                for (var i = 0; i < _pages.Count; i++)
-                    _pages[i].SetIndex(i);
-            }
-            else if (change.RemovedIndexes.Count == 0
-                     && change.ModifiedIndexes.Count == 0
-                     && change.InsertedIndexes.Count > 0
-                     && IsOrderPreserving(change.NewToOldPageMap))
-            {
-                foreach (var insertIndex in change.InsertedIndexes)
-                {
-                    var page = new PageViewModel(insertIndex, newSizes[insertIndex], this);
-                    page.ApplyZoom(_zoom);
-                    _pages.Insert(insertIndex, page);
-                }
-
-                for (var i = 0; i < _pages.Count; i++)
-                    _pages[i].SetIndex(i);
-            }
-            else if (change.RemovedIndexes.Count == 0
-                     && change.InsertedIndexes.Count == 0
-                     && IsIdentityMap(change.NewToOldPageMap))
-            {
-                foreach (var modifiedIndex in change.ModifiedIndexes)
-                    _pages[modifiedIndex].UpdatePage(modifiedIndex, newSizes[modifiedIndex], _zoom);
-            }
-            else
-            {
-                ReconcilePages(change, newSizes, modifiedSet);
-            }
+            ReconcilePages(change, newSizes, modifiedSet);
 
             Relayout();
 
@@ -1080,9 +1126,6 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         HashSet<int>? modifiedSet)
     {
         var oldPages = _pages.ToArray();
-        foreach (var oldIndex in change.RemovedIndexes)
-            oldPages[oldIndex].Shutdown();
-
         var target = new PageViewModel[newSizes.Count];
         var keep = new HashSet<PageViewModel>(newSizes.Count);
         for (var i = 0; i < newSizes.Count; i++)
@@ -1110,7 +1153,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         for (var i = _pages.Count - 1; i >= 0; i--)
         {
             if (!keep.Contains(_pages[i]))
+            {
+                _pages[i].Shutdown();
                 _pages.RemoveAt(i);
+            }
         }
 
         for (var i = 0; i < target.Length; i++)
@@ -1118,37 +1164,24 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             if (i < _pages.Count && ReferenceEquals(_pages[i], target[i]))
                 continue;
 
-            var existingIndex = _pages.IndexOf(target[i]);
+            var existingIndex = -1;
+            if (change.NewToOldPageMap[i] >= 0)
+            {
+                for (var j = i + 1; j < _pages.Count; j++)
+                {
+                    if (ReferenceEquals(_pages[j], target[i]))
+                    {
+                        existingIndex = j;
+                        break;
+                    }
+                }
+            }
+
             if (existingIndex >= 0)
                 _pages.Move(existingIndex, i);
             else
                 _pages.Insert(i, target[i]);
         }
-    }
-
-    private static bool IsOrderPreserving(IReadOnlyList<int> map)
-    {
-        var previous = -1;
-        for (var i = 0; i < map.Count; i++)
-        {
-            var oldIndex = map[i];
-            if (oldIndex < 0) continue;
-            if (oldIndex <= previous) return false;
-            previous = oldIndex;
-        }
-
-        return true;
-    }
-
-    private static bool IsIdentityMap(IReadOnlyList<int> map)
-    {
-        for (var i = 0; i < map.Count; i++)
-        {
-            if (map[i] != i)
-                return false;
-        }
-
-        return true;
     }
 
     // ---- Área visível ----
