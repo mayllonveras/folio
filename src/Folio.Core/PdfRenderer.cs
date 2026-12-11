@@ -9,6 +9,33 @@ public readonly record struct PdfPageSize(double Width, double Height);
 public sealed record RenderedPage(int PixelWidth, int PixelHeight, byte[] Bgra)
 {
     public int Stride => PixelWidth * 4;
+
+    /// <summary>Recorta uma sub-região retangular em pixels a partir desta página renderizada.</summary>
+    public RenderedPage Crop(int x, int y, int width, int height)
+    {
+        if (x < 0 || x >= PixelWidth)
+            throw new ArgumentOutOfRangeException(nameof(x), x, "Coordenada X fora dos limites da imagem.");
+        if (y < 0 || y >= PixelHeight)
+            throw new ArgumentOutOfRangeException(nameof(y), y, "Coordenada Y fora dos limites da imagem.");
+        if (width <= 0 || x + width > PixelWidth)
+            throw new ArgumentOutOfRangeException(nameof(width), width, "Largura do recorte fora dos limites da imagem.");
+        if (height <= 0 || y + height > PixelHeight)
+            throw new ArgumentOutOfRangeException(nameof(height), height, "Altura do recorte fora dos limites da imagem.");
+
+        if (x == 0 && y == 0 && width == PixelWidth && height == PixelHeight)
+            return new RenderedPage(width, height, (byte[])Bgra.Clone());
+
+        var rowBytes = width * 4;
+        var cropped = new byte[rowBytes * height];
+        var sourceStride = Stride;
+        for (var row = 0; row < height; row++)
+        {
+            var sourceOffset = (y + row) * sourceStride + x * 4;
+            Buffer.BlockCopy(Bgra, sourceOffset, cropped, row * rowBytes, rowBytes);
+        }
+
+        return new RenderedPage(width, height, cropped);
+    }
 }
 
 /// <summary>
@@ -162,6 +189,44 @@ public sealed class PdfRenderer : IDisposable
                 PdfiumNative.FPDF_ClosePage(page);
             }
         });
+    }
+
+    /// <summary>
+    /// Renderiza apenas uma área retangular da página <paramref name="pageIndex"/> (coordenadas em pontos do PDF,
+    /// com origem no canto superior esquerdo) na escala informada.
+    /// </summary>
+    public RenderedPage RenderArea(
+        int pageIndex,
+        double leftPoints,
+        double topPoints,
+        double widthPoints,
+        double heightPoints,
+        double scale,
+        bool forPrinting = false)
+    {
+        if (pageIndex < 0 || pageIndex >= PageCount)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {PageCount - 1}).");
+        if (!(widthPoints > 0) || double.IsNaN(widthPoints) || double.IsInfinity(widthPoints))
+            throw new ArgumentOutOfRangeException(nameof(widthPoints), widthPoints, "A largura da área deve ser positiva.");
+        if (!(heightPoints > 0) || double.IsNaN(heightPoints) || double.IsInfinity(heightPoints))
+            throw new ArgumentOutOfRangeException(nameof(heightPoints), heightPoints, "A altura da área deve ser positiva.");
+
+        var size = PageSizes[pageIndex];
+        var clampedLeft = Math.Clamp(leftPoints, 0, size.Width);
+        var clampedTop = Math.Clamp(topPoints, 0, size.Height);
+        var clampedRight = Math.Clamp(leftPoints + widthPoints, clampedLeft, size.Width);
+        var clampedBottom = Math.Clamp(topPoints + heightPoints, clampedTop, size.Height);
+
+        var full = Render(pageIndex, scale, forPrinting);
+        var scaleX = full.PixelWidth / size.Width;
+        var scaleY = full.PixelHeight / size.Height;
+
+        var x = Math.Clamp((int)Math.Floor(clampedLeft * scaleX), 0, full.PixelWidth - 1);
+        var y = Math.Clamp((int)Math.Floor(clampedTop * scaleY), 0, full.PixelHeight - 1);
+        var right = Math.Clamp((int)Math.Ceiling(clampedRight * scaleX), x + 1, full.PixelWidth);
+        var bottom = Math.Clamp((int)Math.Ceiling(clampedBottom * scaleY), y + 1, full.PixelHeight);
+
+        return full.Crop(x, y, right - x, bottom - y);
     }
 
     public void Dispose()

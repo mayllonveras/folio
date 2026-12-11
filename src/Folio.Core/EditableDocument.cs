@@ -190,6 +190,25 @@ public sealed class EditableDocument : IDisposable
         return renderer.Render(pageIndex, scale);
     }
 
+    /// <summary>Renderiza apenas uma área retangular da página <paramref name="pageIndex"/> em pontos do PDF.</summary>
+    public RenderedPage RenderPageArea(
+        int pageIndex,
+        double leftPoints,
+        double topPoints,
+        double widthPoints,
+        double heightPoints,
+        double scale)
+    {
+        PdfRenderer renderer;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            renderer = _renderer!;
+        }
+
+        return renderer.RenderArea(pageIndex, leftPoints, topPoints, widthPoints, heightPoints, scale);
+    }
+
     /// <summary>Abre um <see cref="PdfRenderer"/> independente a partir do estado atual em memória.</summary>
     public PdfRenderer OpenRenderer()
     {

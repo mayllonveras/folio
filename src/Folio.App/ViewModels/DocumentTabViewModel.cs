@@ -80,6 +80,8 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
 
     public ActiveTextEditorViewModel? ActiveEditor { get; set; }
 
+    public PageAreaSelectionViewModel? AreaSelection { get; set; }
+
     public double DpiScale => _getDpiScale();
 
     Task<BitmapSource> IPageImageProvider.RenderAsync(int pageIndex, double scale, CancellationToken cancellationToken)
@@ -120,6 +122,13 @@ public sealed class DocumentTabViewModel : ObservableObject, IPageImageProvider,
             SelectedAnnotation.IsSelected = false;
             SelectedAnnotation.IsBeingEdited = false;
             SelectedAnnotation = null;
+        }
+
+        if (AreaSelection is not null)
+        {
+            if (AreaSelection.PageIndex >= 0 && AreaSelection.PageIndex < Pages.Count)
+                Pages[AreaSelection.PageIndex].AreaSelection = null;
+            AreaSelection = null;
         }
 
         foreach (var page in Pages)

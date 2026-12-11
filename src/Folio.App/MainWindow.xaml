@@ -127,6 +127,15 @@
                             <TextBlock Margin="8,0,0,0" Text="Anotar"/>
                         </StackPanel>
                     </ToggleButton>
+                    <ToggleButton Style="{StaticResource ToolbarToggle}"
+                                  IsChecked="{Binding IsAreaSelectionMode, Mode=TwoWay}"
+                                  IsEnabled="{Binding HasDocument}"
+                                  ToolTip="Selecionar uma área da página para copiar como imagem (Ctrl+Shift+C)">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource GlyphText}" Text="&#xE7A8;"/>
+                            <TextBlock Margin="8,0,0,0" Text="Selecionar área"/>
+                        </StackPanel>
+                    </ToggleButton>
                     <Button Style="{StaticResource ToolbarButton}"
                             Click="OpenButtonMenu_Click"
                             IsEnabled="{Binding HasDocument}"
@@ -509,6 +518,58 @@
                                                      IsVisibleChanged="InlineTextBox_IsVisibleChanged"
                                                      PreviewKeyDown="InlineTextBox_PreviewKeyDown"
                                                      LostKeyboardFocus="InlineTextBox_LostKeyboardFocus"/>
+                                        </Border>
+                                    </Canvas>
+
+                                    <!-- Camada de seleção de área para copiar como imagem -->
+                                    <Canvas Background="Transparent"
+                                            Visibility="{Binding DataContext.IsAreaSelectionActive, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
+                                            Cursor="Cross"
+                                            MouseLeftButtonDown="AreaSelectionCanvas_MouseLeftButtonDown"
+                                            MouseMove="AreaSelectionCanvas_MouseMove"
+                                            MouseLeftButtonUp="AreaSelectionCanvas_MouseLeftButtonUp">
+                                        <Rectangle Canvas.Left="{Binding AreaSelection.DisplayLeft}"
+                                                   Canvas.Top="{Binding AreaSelection.DisplayTop}"
+                                                   Width="{Binding AreaSelection.DisplayWidth}"
+                                                   Height="{Binding AreaSelection.DisplayHeight}"
+                                                   Fill="#222F6FD0"
+                                                   Stroke="{StaticResource AccentBrush}"
+                                                   StrokeThickness="1.5"
+                                                   StrokeDashArray="4 2"
+                                                   Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                   Visibility="{Binding HasAreaSelection, Converter={StaticResource BoolToVisibility}}">
+                                            <Rectangle.ContextMenu>
+                                                <ContextMenu>
+                                                    <MenuItem Header="Copiar como imagem"
+                                                              InputGestureText="Ctrl+C"
+                                                              Command="{Binding PlacementTarget.Tag.CopySelectedAreaCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                    <MenuItem Header="Limpar seleção"
+                                                              InputGestureText="Esc"
+                                                              Command="{Binding PlacementTarget.Tag.ClearAreaSelectionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                </ContextMenu>
+                                            </Rectangle.ContextMenu>
+                                        </Rectangle>
+
+                                        <Border Canvas.Left="{Binding AreaSelection.DisplayLeft}"
+                                                Canvas.Top="{Binding AreaSelection.ActionBarTop}"
+                                                Background="{StaticResource ToolbarBrush}"
+                                                BorderBrush="{StaticResource DividerBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="2"
+                                                Visibility="{Binding AreaSelection.ShowActionBar, FallbackValue=Collapsed, Converter={StaticResource BoolToVisibility}}">
+                                            <Border.Effect>
+                                                <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.18" Color="#000000"/>
+                                            </Border.Effect>
+                                            <Button Style="{StaticResource ToolbarButton}"
+                                                    Padding="8,4" Margin="0"
+                                                    Command="{Binding DataContext.CopySelectedAreaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    ToolTip="Copiar área selecionada como imagem (Ctrl+C)">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE8C8;"/>
+                                                    <TextBlock Margin="6,0,0,0" FontSize="12" Text="Copiar imagem"/>
+                                                </StackPanel>
+                                            </Button>
                                         </Border>
                                     </Canvas>
 
