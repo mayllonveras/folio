@@ -45,6 +45,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -85,6 +86,10 @@
                                 <MenuItem Header="Salvar como…"
                                           InputGestureText="Ctrl+Shift+S"
                                           Command="{Binding SaveAsCommand}"/>
+                                <Separator/>
+                                <MenuItem Header="Fechar aba"
+                                          InputGestureText="Ctrl+W"
+                                          Command="{Binding CloseActiveTabCommand}"/>
                                 <Separator/>
                                 <MenuItem Header="Imprimir…"
                                           InputGestureText="Ctrl+P"
@@ -145,8 +150,106 @@
             </DockPanel>
         </Border>
 
+        <!-- Barra de abas -->
+        <Border Grid.Row="1"
+                Background="{StaticResource SidebarBrush}"
+                BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1"
+                Visibility="{Binding HasDocument, Converter={StaticResource BoolToVisibility}}">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" Margin="8,4,8,0">
+                    <ItemsControl ItemsSource="{Binding Tabs}" Focusable="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border CornerRadius="6,6,0,0"
+                                        BorderThickness="1,1,1,0"
+                                        Margin="0,0,4,0"
+                                        Padding="10,5,6,6"
+                                        Cursor="Hand"
+                                        ToolTip="{Binding FilePath}"
+                                        MouseDown="TabItem_MouseDown">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="BorderBrush" Value="Transparent"/>
+                                            <Style.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+                                                </Trigger>
+                                                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource WindowBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource DividerBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="• "
+                                                   FontWeight="Bold"
+                                                   Foreground="{StaticResource AccentBrush}"
+                                                   VerticalAlignment="Center"
+                                                   Visibility="{Binding HasUnsavedChanges, Converter={StaticResource BoolToVisibility}}"/>
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   MaxWidth="200"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,8,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{StaticResource SubtleTextBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                            <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+                                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <Button Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"
+                                                Width="18" Height="18"
+                                                Focusable="False"
+                                                Cursor="Hand"
+                                                ToolTip="Fechar aba (Ctrl+W)">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border x:Name="CloseChrome" Background="Transparent" CornerRadius="4">
+                                                        <TextBlock Style="{StaticResource GlyphText}" Text="&#xE711;"
+                                                                   FontSize="9" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                   Foreground="{StaticResource SubtleTextBrush}"/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="CloseChrome" Property="Background" Value="{StaticResource PressedBrush}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <Button Style="{StaticResource ToolbarButton}"
+                            Command="{Binding OpenCommand}"
+                            Padding="7,4" Margin="2,0,0,4"
+                            VerticalAlignment="Center"
+                            ToolTip="Abrir outro PDF em nova aba (Ctrl+O)">
+                        <TextBlock Style="{StaticResource GlyphText}" FontSize="11" Text="&#xE710;"/>
+                    </Button>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
         <!-- Barra de anotação -->
-        <Border x:Name="AnnotationToolbar" Grid.Row="1"
+        <Border x:Name="AnnotationToolbar" Grid.Row="2"
                 Background="{StaticResource SidebarBrush}"
                 BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,0,0,1"
                 Visibility="{Binding IsAnnotationBarShown, Converter={StaticResource BoolToVisibility}}">
@@ -238,7 +341,7 @@
         </Border>
 
         <!-- Miniaturas + páginas -->
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -610,7 +713,7 @@
         </Grid>
 
         <!-- Barra de status -->
-        <Border Grid.Row="3" Background="{StaticResource ToolbarBrush}"
+        <Border Grid.Row="4" Background="{StaticResource ToolbarBrush}"
                 BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,1,0,0">
             <DockPanel Margin="12,4">
                 <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center"

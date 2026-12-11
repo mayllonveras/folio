@@ -22,6 +22,14 @@ public enum UnsavedChangesChoice
     Cancel,
 }
 
+/// <summary>Escolha do usuário ao fechar a janela com várias abas abertas.</summary>
+public enum CloseWindowChoice
+{
+    CloseAllTabs,
+    CloseActiveTab,
+    Cancel,
+}
+
 /// <summary>Dados iniciais para abrir o seletor de páginas de outro PDF.</summary>
 public sealed record ImportPagesRequest(string? InitialSourcePath, int TargetPageCount, int DefaultInsertIndex);
 
@@ -32,27 +40,21 @@ public sealed record ImportPagesSelection(
     int InsertAtIndex);
 
 /// <summary>
-/// Estado da janela principal: documento aberto, lista de páginas, zoom e página atual.
+/// Estado da janela principal: abas de documentos abertos, documento ativo, zoom e página atual.
 /// Não conhece controles WPF: a janela informa o tamanho da área visível e a rolagem
 /// (<see cref="SetViewport"/>) e executa os pedidos de rolagem (<see cref="ScrollToOffsetRequested"/>).
 /// Os cálculos de posição, zoom e rolagem ficam em <see cref="PageLayout"/>; aqui só a coordenação.
 /// </summary>
-public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDisposable
+public sealed class MainViewModel : ObservableObject, IDisposable
 {
-    private EditableDocument? _document;
-    private PageImageRenderer? _images;
-    private ObservableCollection<PageViewModel> _pages = new();
-    private readonly PageLayout _layout = new();
-    private string? _filePath;
-    private double _zoom = 1.0;
+    private readonly ObservableCollection<DocumentTabViewModel> _tabs = new();
+    private readonly ObservableCollection<PageViewModel> _emptyPages = new();
+    private DocumentTabViewModel? _activeTab;
     private double _dpiScale = 1.0;
-    private double _scrollOffset;
     private double _viewportWidth;
     private double _viewportHeight;
-    private int _currentPageIndex;
     private bool _updatingCurrentFromScroll;
     private bool _skipNextCurrentPageUpdate;
-    private bool _pendingInitialFit;
     private bool _showSidebar = true;
     private bool _isBusy;
     private bool _isAnnotationMode;
@@ -60,13 +62,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     private PdfColor _annotationColor = PdfColor.Black;
     private double _annotationFontSize = 14;
     private bool _syncingStyleFromSelection;
-    private TextAnnotationViewModel? _selectedAnnotation;
-    private ActiveTextEditorViewModel? _activeEditor;
     private readonly RecentFilesStore _recentFiles;
     private readonly ObservableCollection<RecentFileViewModel> _recentFilesList = new();
     private CancellationTokenSource? _recentThumbnailsCts;
-    private int _activeFirst = -1;
-    private int _activeLast = -2;
 
     public MainViewModel(RecentFilesStore? recentFiles = null)
     {
@@ -88,6 +86,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             item => { if (item is not null) RemoveRecentFile(item); },
             item => item is not null && !_isBusy);
         ClearRecentFilesCommand = new RelayCommand(ClearRecentFiles, () => HasRecentFiles && !_isBusy);
+        SelectTabCommand = new RelayCommand<DocumentTabViewModel>(
+            tab => { if (tab is not null) ActiveTab = tab; },
+            tab => tab is not null && !_isBusy);
+        CloseTabCommand = new RelayCommand<DocumentTabViewModel>(
+            tab => { if (tab is not null) _ = CloseTabAsync(tab); },
+            tab => tab is not null && !_isBusy);
+        CloseActiveTabCommand = new RelayCommand(
+            () => { if (_activeTab is not null) _ = CloseTabAsync(_activeTab); },
+            () => _activeTab is not null && !_isBusy);
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => HasDocument && !_isBusy);
         SaveAsCommand = new RelayCommand(() => _ = SaveAsAsync(), () => HasDocument && !_isBusy);
         PrintCommand = new RelayCommand(() => _ = PrintAsync(), () => HasDocument && !_isBusy);
@@ -97,7 +104,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
         EditSelectedAnnotationCommand = new RelayCommand(
-            () => { if (_selectedAnnotation is not null) BeginEditAnnotation(_selectedAnnotation); },
+            () => { if (SelectedAnnotation is not null) BeginEditAnnotation(SelectedAnnotation); },
             () => HasSelectedAnnotation && !_isBusy);
         DeleteSelectedAnnotationCommand = new RelayCommand(
             () => _ = DeleteSelectedAnnotationAsync(),
@@ -131,6 +138,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand OpenRecentCommand { get; }
     public ICommand RemoveRecentCommand { get; }
     public ICommand ClearRecentFilesCommand { get; }
+    public ICommand SelectTabCommand { get; }
+    public ICommand CloseTabCommand { get; }
+    public ICommand CloseActiveTabCommand { get; }
     public ICommand SaveCommand { get; }
     public ICommand SaveAsCommand { get; }
     public ICommand PrintCommand { get; }
@@ -163,6 +173,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>Pergunta ao usuário o que fazer com alterações pendentes (recebe o nome exibido do documento).</summary>
     public Func<string, UnsavedChangesChoice>? UnsavedChangesPrompt { get; set; }
 
+    /// <summary>Pergunta ao usuário se deseja fechar apenas a aba ativa ou todas as abas (recebe a quantidade de abas).</summary>
+    public Func<int, CloseWindowChoice>? CloseWindowPrompt { get; set; }
+
     /// <summary>
     /// Mostra o diálogo de impressão e imprime o trabalho recebido. A janela é dona do <see cref="PrintJob.Renderer"/>
     /// e deve descartá-lo ao terminar. O <see cref="Task"/> termina quando a impressão acaba ou é cancelada.
@@ -180,36 +193,38 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     // ---- Estado exposto à interface ----
 
-    /// <summary>Documento atualmente aberto em memória, ou <c>null</c> quando não há documento.</summary>
-    public EditableDocument? Document => _document;
+    /// <summary>Abas de documentos abertos na janela.</summary>
+    public ObservableCollection<DocumentTabViewModel> Tabs => _tabs;
 
-    public ObservableCollection<PageViewModel> Pages
+    /// <summary>Aba atualmente ativa, ou <c>null</c> quando não há documento aberto.</summary>
+    public DocumentTabViewModel? ActiveTab
     {
-        get => _pages;
-        private set => Set(ref _pages, value);
+        get => _activeTab;
+        set
+        {
+            if (value is not null && !_tabs.Contains(value)) return;
+            SetActiveTab(value);
+        }
     }
+
+    /// <summary>Documento atualmente aberto em memória, ou <c>null</c> quando não há documento.</summary>
+    public EditableDocument? Document => _activeTab?.Document;
+
+    public ObservableCollection<PageViewModel> Pages => _activeTab?.Pages ?? _emptyPages;
 
     public ObservableCollection<RecentFileViewModel> RecentFiles => _recentFilesList;
 
     public bool HasRecentFiles => _recentFilesList.Count > 0;
 
-    public string? FilePath
-    {
-        get => _filePath;
-        private set
-        {
-            if (!Set(ref _filePath, value)) return;
-            Raise(nameof(Title));
-        }
-    }
+    public string? FilePath => _activeTab?.FilePath;
 
-    public bool HasDocument => _document is not null;
+    public bool HasDocument => _activeTab is not null;
 
-    public bool HasUnsavedChanges => (_document?.HasUnsavedChanges ?? false) || (_activeEditor?.HasPendingChanges ?? false);
+    public bool HasUnsavedChanges => _activeTab?.HasUnsavedChanges ?? false;
 
-    public bool CanUndo => _document?.CanUndo ?? false;
+    public bool CanUndo => _activeTab?.Document.CanUndo ?? false;
 
-    public bool CanRedo => _document?.CanRedo ?? false;
+    public bool CanRedo => _activeTab?.Document.CanRedo ?? false;
 
     public bool IsBusy => _isBusy;
 
@@ -217,7 +232,7 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     {
         get
         {
-            if (_document is null) return "Folio";
+            if (_activeTab is null) return "Folio";
             return HasUnsavedChanges ? $"• {DocumentDisplayName} — Folio" : $"{DocumentDisplayName} — Folio";
         }
     }
@@ -304,28 +319,28 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             Raise();
 
             if (_syncingStyleFromSelection) return;
-            if (_activeEditor is not null)
-                _activeEditor.FontSize = value;
-            else if (_selectedAnnotation is not null)
+            if (_activeTab?.ActiveEditor is { } editor)
+                editor.FontSize = value;
+            else if (_activeTab?.SelectedAnnotation is not null)
                 _ = ApplyStyleToSelectedAnnotationAsync();
         }
     }
 
-    public TextAnnotationViewModel? SelectedAnnotation => _selectedAnnotation;
+    public TextAnnotationViewModel? SelectedAnnotation => _activeTab?.SelectedAnnotation;
 
-    public bool HasSelectedAnnotation => _selectedAnnotation is not null;
+    public bool HasSelectedAnnotation => _activeTab?.SelectedAnnotation is not null;
 
-    public ActiveTextEditorViewModel? ActiveEditor => _activeEditor;
+    public ActiveTextEditorViewModel? ActiveEditor => _activeTab?.ActiveEditor;
 
-    public bool HasActiveEditor => _activeEditor is not null;
+    public bool HasActiveEditor => _activeTab?.ActiveEditor is not null;
 
     public string AnnotationHint
     {
         get
         {
-            if (_activeEditor is not null)
+            if (_activeTab?.ActiveEditor is not null)
                 return "Ctrl+Enter confirma · Esc cancela · Clique fora para aplicar";
-            if (_selectedAnnotation is not null)
+            if (_activeTab?.SelectedAnnotation is not null)
                 return "Arraste para mover · Borda direita redimensiona · Duplo clique edita · Delete remove";
             return _selectedTool == AnnotationTool.Text
                 ? "Clique na página para escrever · Clique num texto para selecionar"
@@ -333,11 +348,11 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private string DocumentDisplayName => _filePath is null ? "Sem título" : Path.GetFileName(_filePath);
+    private string DocumentDisplayName => _activeTab?.DisplayName ?? "Sem título";
 
-    public double Zoom => _zoom;
+    public double Zoom => _activeTab?.Zoom ?? 1.0;
 
-    public string ZoomText => $"{Math.Round(_zoom * 100)}%";
+    public string ZoomText => $"{Math.Round(Zoom * 100)}%";
 
     public bool ShowSidebar
     {
@@ -354,25 +369,25 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>Índice (a partir de zero) da página em foco. Escrever aqui rola até a página.</summary>
     public int CurrentPageIndex
     {
-        get => _currentPageIndex;
+        get => _activeTab?.CurrentPageIndex ?? 0;
         set
         {
-            if (value < 0 || value >= _pages.Count)
+            if (_activeTab is not { } tab || value < 0 || value >= tab.Pages.Count)
             {
                 Raise(); // desfaz uma seleção inválida vinda da interface (ex.: lista recriada)
                 return;
             }
 
-            if (value == _currentPageIndex) return;
+            if (value == tab.CurrentPageIndex) return;
 
-            _currentPageIndex = value;
+            tab.CurrentPageIndex = value;
             Raise();
             Raise(nameof(PageIndicator));
 
             if (!_updatingCurrentFromScroll)
             {
                 _skipNextCurrentPageUpdate = true;
-                ScrollToOffsetRequested?.Invoke(_layout.ScrollOffsetForPage(value), CenteredHorizontalOffset());
+                ScrollToOffsetRequested?.Invoke(tab.Layout.ScrollOffsetForPage(value), CenteredHorizontalOffset(tab));
             }
         }
     }
@@ -380,34 +395,35 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>Rola até o topo da página (a partir de zero), mesmo que ela já seja a atual.</summary>
     public void GoToPage(int index)
     {
-        if (_pages.Count == 0) return;
+        if (_activeTab is not { } tab || tab.Pages.Count == 0) return;
 
-        index = Math.Clamp(index, 0, _pages.Count - 1);
-        if (index != _currentPageIndex)
+        index = Math.Clamp(index, 0, tab.Pages.Count - 1);
+        if (index != tab.CurrentPageIndex)
         {
             CurrentPageIndex = index; // o setter pede a rolagem
             return;
         }
 
         _skipNextCurrentPageUpdate = true;
-        ScrollToOffsetRequested?.Invoke(_layout.ScrollOffsetForPage(index), CenteredHorizontalOffset());
+        ScrollToOffsetRequested?.Invoke(tab.Layout.ScrollOffsetForPage(index), CenteredHorizontalOffset(tab));
     }
 
     public void GoToFirstPage() => GoToPage(0);
 
-    public void GoToLastPage() => GoToPage(_pages.Count - 1);
+    public void GoToLastPage() => GoToPage(Pages.Count - 1);
 
-    public string PageIndicator => HasDocument ? $"Página {_currentPageIndex + 1} de {_pages.Count}" : "";
+    public string PageIndicator => _activeTab is { } tab ? $"Página {tab.CurrentPageIndex + 1} de {tab.Pages.Count}" : "";
 
     /// <summary>Quantidade de páginas selecionadas na barra de miniaturas.</summary>
     public int SelectedPageCount
     {
         get
         {
+            var pages = Pages;
             var count = 0;
-            for (var i = 0; i < _pages.Count; i++)
+            for (var i = 0; i < pages.Count; i++)
             {
-                if (_pages[i].IsSelected) count++;
+                if (pages[i].IsSelected) count++;
             }
 
             return count;
@@ -419,9 +435,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     {
         get
         {
-            if (!HasDocument || _isBusy) return false;
+            if (_activeTab is not { } tab || _isBusy) return false;
             var selected = SelectedPageCount;
-            return selected > 0 && selected < _pages.Count;
+            return selected > 0 && selected < tab.Pages.Count;
         }
     }
 
@@ -431,38 +447,38 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// </summary>
     public async Task<bool> RemoveSelectedPagesAsync()
     {
-        if (_document is null || _isBusy) return false;
+        if (_activeTab is not { } tab || _isBusy) return false;
 
         var toRemove = new List<int>();
-        for (var i = 0; i < _pages.Count; i++)
+        for (var i = 0; i < tab.Pages.Count; i++)
         {
-            if (_pages[i].IsSelected)
+            if (tab.Pages[i].IsSelected)
                 toRemove.Add(i);
         }
 
         if (toRemove.Count == 0) return false;
 
-        if (toRemove.Count >= _pages.Count)
+        if (toRemove.Count >= tab.Pages.Count)
         {
             ErrorOccurred?.Invoke("Não é possível remover todas as páginas do documento.");
             return false;
         }
 
-        if (_selectedAnnotation is not null && toRemove.Contains(_selectedAnnotation.PageIndex))
+        if (tab.SelectedAnnotation is not null && toRemove.Contains(tab.SelectedAnnotation.PageIndex))
             SelectAnnotation(null);
-        if (_activeEditor is not null && toRemove.Contains(_activeEditor.PageIndex))
-            CloseActiveEditorUi();
+        if (tab.ActiveEditor is not null && toRemove.Contains(tab.ActiveEditor.PageIndex))
+            CloseActiveEditorUi(tab);
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            await _document.RemovePagesAsync(toRemove);
+            await tab.Document.RemovePagesAsync(toRemove);
 
-            if (_pages.Count > 0)
+            if (tab.Pages.Count > 0)
             {
-                var neighborIndex = Math.Clamp(toRemove[0], 0, _pages.Count - 1);
-                _pages[neighborIndex].IsSelected = true;
+                var neighborIndex = Math.Clamp(toRemove[0], 0, tab.Pages.Count - 1);
+                tab.Pages[neighborIndex].IsSelected = true;
                 GoToPage(neighborIndex);
             }
 
@@ -488,25 +504,25 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// </summary>
     public async Task<bool> InsertBlankPageAsync(bool before = false)
     {
-        if (_document is null || _isBusy || _pages.Count == 0) return false;
+        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return false;
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync())
+            if (!await CommitActiveEditorCoreAsync(tab))
                 return false;
 
-            var anchorIndex = FindAnchorPageIndex(preferLast: !before);
+            var anchorIndex = FindAnchorPageIndex(tab, preferLast: !before);
             var atIndex = before ? anchorIndex : anchorIndex + 1;
 
-            await _document.InsertBlankPageAsync(atIndex);
+            await tab.Document.InsertBlankPageAsync(atIndex);
 
-            if (atIndex >= 0 && atIndex < _pages.Count)
+            if (atIndex >= 0 && atIndex < tab.Pages.Count)
             {
-                foreach (var page in _pages)
+                foreach (var page in tab.Pages)
                     page.IsSelected = false;
-                _pages[atIndex].IsSelected = true;
+                tab.Pages[atIndex].IsSelected = true;
                 GoToPage(atIndex);
             }
 
@@ -531,9 +547,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// </summary>
     public Task<bool> InsertPagesFromFileAsync(bool before = false)
     {
-        if (_document is null || _isBusy || _pages.Count == 0) return Task.FromResult(false);
+        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return Task.FromResult(false);
 
-        var anchorIndex = FindAnchorPageIndex(preferLast: !before);
+        var anchorIndex = FindAnchorPageIndex(tab, preferLast: !before);
         var defaultIndex = before ? anchorIndex : anchorIndex + 1;
         return InsertPagesFromFileCoreAsync(initialSourcePath: null, defaultIndex);
     }
@@ -545,38 +561,38 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public Task<bool> InsertPagesFromFileAtAsync(string sourcePath, int atIndex)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-        if (_document is null || _isBusy || _pages.Count == 0) return Task.FromResult(false);
+        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return Task.FromResult(false);
 
-        return InsertPagesFromFileCoreAsync(sourcePath, Math.Clamp(atIndex, 0, _pages.Count));
+        return InsertPagesFromFileCoreAsync(sourcePath, Math.Clamp(atIndex, 0, tab.Pages.Count));
     }
 
     private async Task<bool> InsertPagesFromFileCoreAsync(string? initialSourcePath, int defaultInsertIndex)
     {
-        if (_document is null || _isBusy || _pages.Count == 0) return false;
+        if (_activeTab is not { } tab || _isBusy || tab.Pages.Count == 0) return false;
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync())
+            if (!await CommitActiveEditorCoreAsync(tab))
                 return false;
 
             var selection = ImportPagesPicker?.Invoke(
-                new ImportPagesRequest(initialSourcePath, _pages.Count, defaultInsertIndex));
+                new ImportPagesRequest(initialSourcePath, tab.Pages.Count, defaultInsertIndex));
             if (selection is null || selection.SourcePageIndexes.Count == 0)
                 return false;
 
-            var atIndex = Math.Clamp(selection.InsertAtIndex, 0, _pages.Count);
-            await _document.InsertPagesFromAsync(selection.SourcePdfBytes, selection.SourcePageIndexes, atIndex);
+            var atIndex = Math.Clamp(selection.InsertAtIndex, 0, tab.Pages.Count);
+            await tab.Document.InsertPagesFromAsync(selection.SourcePdfBytes, selection.SourcePageIndexes, atIndex);
 
             var insertedCount = selection.SourcePageIndexes.Count;
-            if (atIndex >= 0 && atIndex < _pages.Count)
+            if (atIndex >= 0 && atIndex < tab.Pages.Count)
             {
-                foreach (var page in _pages)
+                foreach (var page in tab.Pages)
                     page.IsSelected = false;
-                var end = Math.Min(_pages.Count, atIndex + insertedCount);
+                var end = Math.Min(tab.Pages.Count, atIndex + insertedCount);
                 for (var i = atIndex; i < end; i++)
-                    _pages[i].IsSelected = true;
+                    tab.Pages[i].IsSelected = true;
                 GoToPage(atIndex);
             }
 
@@ -597,27 +613,27 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private int FindAnchorPageIndex(bool preferLast)
+    private static int FindAnchorPageIndex(DocumentTabViewModel tab, bool preferLast)
     {
         if (preferLast)
         {
-            for (var i = _pages.Count - 1; i >= 0; i--)
+            for (var i = tab.Pages.Count - 1; i >= 0; i--)
             {
-                if (_pages[i].IsSelected) return i;
+                if (tab.Pages[i].IsSelected) return i;
             }
         }
         else
         {
-            for (var i = 0; i < _pages.Count; i++)
+            for (var i = 0; i < tab.Pages.Count; i++)
             {
-                if (_pages[i].IsSelected) return i;
+                if (tab.Pages[i].IsSelected) return i;
             }
         }
 
-        return Math.Clamp(_currentPageIndex, 0, _pages.Count - 1);
+        return Math.Clamp(tab.CurrentPageIndex, 0, tab.Pages.Count - 1);
     }
 
-    // ---- IPageImageProvider ----
+    // ---- Escala DPI ----
 
     public double DpiScale
     {
@@ -625,17 +641,13 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         set
         {
             if (!Set(ref _dpiScale, value)) return;
-            foreach (var page in _pages)
-                page.RefreshImages();
+            foreach (var tab in _tabs)
+                foreach (var page in tab.Pages)
+                    page.RefreshImages();
         }
     }
 
-    Task<BitmapSource> IPageImageProvider.RenderAsync(int pageIndex, double scale, CancellationToken cancellationToken)
-        => _images is { } images
-            ? images.RenderAsync(pageIndex, scale, cancellationToken)
-            : Task.FromException<BitmapSource>(new ObjectDisposedException(nameof(PageImageRenderer)));
-
-    // ---- Abrir e salvar ----
+    // ---- Abrir, fechar abas e salvar ----
 
     private async Task OpenFromPickerAsync()
     {
@@ -646,8 +658,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     }
 
     /// <summary>
-    /// Abre o PDF. Se o documento atual tiver alterações não salvas, pergunta antes o que fazer.
-    /// Em caso de erro ou cancelamento, mantém o documento atual intacto e avisa via <see cref="ErrorOccurred"/>.
+    /// Abre o PDF em uma nova aba na mesma janela (ou ativa a aba existente se o mesmo arquivo já estiver aberto).
+    /// Em caso de erro, mantém as abas atuais intactas e avisa via <see cref="ErrorOccurred"/>.
     /// </summary>
     public async Task OpenAsync(string path)
     {
@@ -657,8 +669,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
         try
         {
-            if (!await EnsureUnsavedChangesHandledCoreAsync())
+            var normalized = TryGetFullPath(path);
+            var existing = _tabs.FirstOrDefault(t =>
+                t.FilePath is not null &&
+                string.Equals(TryGetFullPath(t.FilePath), normalized, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                SetActiveTab(existing);
                 return;
+            }
 
             EditableDocument document;
             try
@@ -686,17 +705,64 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     }
 
     /// <summary>
-    /// Grava o documento atual no próprio caminho (ou abre "Salvar como…" se ainda não tiver caminho).
-    /// Devolve <c>true</c> se salvou; <c>false</c> se cancelou ou falhou (avisando via <see cref="ErrorOccurred"/>).
+    /// Fecha a aba informada. Se ela tiver alterações não salvas, pergunta Salvar / Não salvar / Cancelar.
+    /// Devolve <c>true</c> se a aba foi fechada.
     /// </summary>
-    public async Task<bool> SaveAsync()
+    public async Task<bool> CloseTabAsync(DocumentTabViewModel tab)
     {
-        if (_isBusy || _document is null) return false;
+        ArgumentNullException.ThrowIfNull(tab);
+        if (_isBusy || !_tabs.Contains(tab)) return false;
+
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            return await SaveCoreAsync();
+            return await CloseTabCoreAsync(tab);
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private async Task<bool> CloseTabCoreAsync(DocumentTabViewModel tab)
+    {
+        if (tab.HasUnsavedChanges)
+        {
+            SetActiveTab(tab);
+            if (!await EnsureUnsavedChangesHandledCoreAsync(tab))
+                return false;
+        }
+
+        var index = _tabs.IndexOf(tab);
+        if (index < 0) return false;
+
+        var wasActive = ReferenceEquals(_activeTab, tab);
+        _tabs.RemoveAt(index);
+
+        if (wasActive)
+        {
+            var nextTab = _tabs.Count > 0 ? _tabs[Math.Min(index, _tabs.Count - 1)] : null;
+            SetActiveTab(nextTab);
+        }
+
+        DisposeTab(tab);
+        return true;
+    }
+
+    /// <summary>
+    /// Grava o documento ativo no próprio caminho (ou abre "Salvar como…" se ainda não tiver caminho).
+    /// Devolve <c>true</c> se salvou; <c>false</c> se cancelou ou falhou (avisando via <see cref="ErrorOccurred"/>).
+    /// </summary>
+    public async Task<bool> SaveAsync()
+    {
+        if (_isBusy || _activeTab is null) return false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            return await SaveCoreAsync(_activeTab);
         }
         finally
         {
@@ -711,12 +777,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// </summary>
     public async Task<bool> SaveAsAsync()
     {
-        if (_isBusy || _document is null) return false;
+        if (_isBusy || _activeTab is null) return false;
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            return await SaveAsCoreAsync();
+            return await SaveAsCoreAsync(_activeTab);
         }
         finally
         {
@@ -726,19 +792,44 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     }
 
     /// <summary>
-    /// Chamado antes de fechar a janela: se houver alterações pendentes, pergunta Salvar / Não salvar / Cancelar.
-    /// Devolve <c>true</c> quando é seguro fechar a janela.
+    /// Chamado antes de fechar a janela: se houver várias abas, pergunta se deseja fechar apenas a aba ativa
+    /// ou todas as abas; em seguida verifica alterações pendentes nas abas que serão fechadas.
+    /// Devolve <c>true</c> quando a janela deve ser fechada por completo.
     /// </summary>
     public async Task<bool> ConfirmCloseAsync()
     {
         if (_isBusy) return false;
-        if (!HasUnsavedChanges) return true;
+        if (_tabs.Count == 0) return true;
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            return await EnsureUnsavedChangesHandledCoreAsync();
+            if (_tabs.Count > 1)
+            {
+                var choice = CloseWindowPrompt?.Invoke(_tabs.Count) ?? CloseWindowChoice.CloseAllTabs;
+                switch (choice)
+                {
+                    case CloseWindowChoice.CloseActiveTab:
+                        if (_activeTab is not null)
+                            await CloseTabCoreAsync(_activeTab);
+                        return false;
+                    case CloseWindowChoice.CloseAllTabs:
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            foreach (var tab in _tabs.ToArray())
+            {
+                if (!tab.HasUnsavedChanges) continue;
+                SetActiveTab(tab);
+                if (!await EnsureUnsavedChangesHandledCoreAsync(tab))
+                    return false;
+            }
+
+            return true;
         }
         finally
         {
@@ -753,16 +844,16 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// </summary>
     public async Task PrintAsync()
     {
-        if (_isBusy || _document is null || PrintHandler is null) return;
+        if (_isBusy || _activeTab is not { } tab || PrintHandler is null) return;
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync())
+            if (!await CommitActiveEditorCoreAsync(tab))
                 return;
 
-            var name = string.IsNullOrWhiteSpace(_document.FilePath) ? "Documento" : Path.GetFileName(_document.FilePath);
-            await PrintHandler(new PrintJob(_document.OpenRenderer(), _currentPageIndex, name));
+            var name = string.IsNullOrWhiteSpace(tab.Document.FilePath) ? "Documento" : Path.GetFileName(tab.Document.FilePath);
+            await PrintHandler(new PrintJob(tab.Document.OpenRenderer(), tab.CurrentPageIndex, name));
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -785,15 +876,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     private async Task<bool> RunHistoryStepAsync(Func<EditableDocument, Task<DocumentChange?>> step, string verb)
     {
-        if (_document is null || _isBusy) return false;
+        if (_activeTab is not { } tab || _isBusy) return false;
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            if (!await CommitActiveEditorCoreAsync())
+            if (!await CommitActiveEditorCoreAsync(tab))
                 return false;
 
-            var change = await step(_document);
+            var change = await step(tab.Document);
             return change is not null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -809,29 +900,27 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private async Task<bool> SaveCoreAsync()
+    private async Task<bool> SaveCoreAsync(DocumentTabViewModel tab)
     {
-        if (_document is null) return false;
-        if (!await CommitActiveEditorCoreAsync())
+        if (!await CommitActiveEditorCoreAsync(tab))
             return false;
 
-        if (string.IsNullOrWhiteSpace(_document.FilePath))
-            return await SaveAsCoreAsync();
+        if (string.IsNullOrWhiteSpace(tab.Document.FilePath))
+            return await SaveAsCoreAsync(tab);
 
-        return await TryWriteAsync(_document.FilePath, () => _document.SaveAsync());
+        return await TryWriteAsync(tab.Document.FilePath, () => tab.Document.SaveAsync());
     }
 
-    private async Task<bool> SaveAsCoreAsync()
+    private async Task<bool> SaveAsCoreAsync(DocumentTabViewModel tab)
     {
-        if (_document is null) return false;
-        if (!await CommitActiveEditorCoreAsync())
+        if (!await CommitActiveEditorCoreAsync(tab))
             return false;
 
-        var path = SaveFilePicker?.Invoke(_document.FilePath);
+        var path = SaveFilePicker?.Invoke(tab.Document.FilePath);
         if (string.IsNullOrWhiteSpace(path))
             return false;
 
-        return await TryWriteAsync(path, () => _document.SaveAsAsync(path));
+        return await TryWriteAsync(path, () => tab.Document.SaveAsAsync(path));
     }
 
     private async Task<bool> TryWriteAsync(string targetPath, Func<Task> write)
@@ -850,21 +939,27 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private async Task<bool> EnsureUnsavedChangesHandledCoreAsync()
+    private async Task<bool> EnsureUnsavedChangesHandledCoreAsync(DocumentTabViewModel tab)
     {
-        if (!HasUnsavedChanges) return true;
+        if (!tab.HasUnsavedChanges) return true;
 
-        var choice = UnsavedChangesPrompt?.Invoke(DocumentDisplayName) ?? UnsavedChangesChoice.Cancel;
+        var choice = UnsavedChangesPrompt?.Invoke(tab.DisplayName) ?? UnsavedChangesChoice.Cancel;
         switch (choice)
         {
             case UnsavedChangesChoice.Save:
-                return await SaveCoreAsync();
+                return await SaveCoreAsync(tab);
             case UnsavedChangesChoice.Discard:
-                CancelActiveEditor();
+                CancelActiveEditor(tab);
                 return true;
             default:
                 return false;
         }
+    }
+
+    private static string TryGetFullPath(string path)
+    {
+        try { return Path.GetFullPath(path); }
+        catch { return path; }
     }
 
     // ---- Anotações de texto ----
@@ -872,12 +967,12 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>Abre um editor de texto inline na posição visual (em pontos da página) onde o usuário clicou.</summary>
     public void BeginNewTextAt(int pageIndex, double visualX, double visualY)
     {
-        if (_document is null || pageIndex < 0 || pageIndex >= _pages.Count) return;
+        if (_activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
 
         SelectAnnotation(null);
-        CloseActiveEditorUi();
+        CloseActiveEditorUi(tab);
 
-        var page = _pages[pageIndex];
+        var page = tab.Pages[pageIndex];
         const double margin = 4;
         var minWidth = Math.Min(60.0, Math.Max(20.0, page.WidthPoints - 2 * margin));
         var left = Math.Clamp(visualX, margin, Math.Max(margin, page.WidthPoints - minWidth - margin));
@@ -893,21 +988,21 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             initialText: "",
             _annotationFontSize,
             _annotationColor,
-            _zoom);
-        AttachActiveEditor(page, editor);
+            tab.Zoom);
+        AttachActiveEditor(tab, page, editor);
     }
 
     /// <summary>Abre o editor inline sobre uma anotação de texto existente para editar o conteúdo.</summary>
     public void BeginEditAnnotation(TextAnnotationViewModel annotation)
     {
         ArgumentNullException.ThrowIfNull(annotation);
-        if (_document is null || annotation.PageIndex < 0 || annotation.PageIndex >= _pages.Count) return;
+        if (_activeTab is not { } tab || annotation.PageIndex < 0 || annotation.PageIndex >= tab.Pages.Count) return;
 
-        CloseActiveEditorUi();
+        CloseActiveEditorUi(tab);
         SelectAnnotation(annotation);
         annotation.IsBeingEdited = true;
 
-        var page = _pages[annotation.PageIndex];
+        var page = tab.Pages[annotation.PageIndex];
         var editor = new ActiveTextEditorViewModel(
             annotation.PageIndex,
             annotation.Id,
@@ -917,21 +1012,21 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             annotation.Text,
             annotation.FontSize,
             annotation.Color,
-            _zoom);
-        AttachActiveEditor(page, editor);
+            tab.Zoom);
+        AttachActiveEditor(tab, page, editor);
     }
 
     /// <summary>Grava no PDF o texto que está no editor inline ativo (ou remove a anotação se o texto ficou vazio).</summary>
     public async Task<bool> CommitActiveEditorAsync()
     {
-        if (_activeEditor is null || _document is null) return true;
+        if (_activeTab is not { } tab || tab.ActiveEditor is null) return true;
         if (_isBusy) return false;
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            return await CommitActiveEditorCoreAsync();
+            return await CommitActiveEditorCoreAsync(tab);
         }
         finally
         {
@@ -943,48 +1038,68 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>Fecha o editor inline ativo sem aplicar alterações ao PDF.</summary>
     public void CancelActiveEditor()
     {
-        if (_activeEditor is null) return;
-        CloseActiveEditorUi();
-        Raise(nameof(HasUnsavedChanges));
-        Raise(nameof(Title));
-        Raise(nameof(AnnotationHint));
+        if (_activeTab is { } tab)
+            CancelActiveEditor(tab);
+    }
+
+    private void CancelActiveEditor(DocumentTabViewModel tab)
+    {
+        if (tab.ActiveEditor is null) return;
+        CloseActiveEditorUi(tab);
+        tab.NotifyUnsavedChangesChanged();
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(HasUnsavedChanges));
+            Raise(nameof(Title));
+            Raise(nameof(AnnotationHint));
+        }
     }
 
     /// <summary>Seleciona uma anotação de texto (ou limpa a seleção quando <c>null</c>) e sincroniza cor/tamanho na barra.</summary>
     public void SelectAnnotation(TextAnnotationViewModel? annotation)
     {
-        if (ReferenceEquals(_selectedAnnotation, annotation)) return;
+        if (_activeTab is not { } tab) return;
+        SelectAnnotation(tab, annotation);
+    }
 
-        if (_selectedAnnotation is not null)
+    private void SelectAnnotation(DocumentTabViewModel tab, TextAnnotationViewModel? annotation)
+    {
+        if (ReferenceEquals(tab.SelectedAnnotation, annotation)) return;
+
+        if (tab.SelectedAnnotation is not null)
         {
-            _selectedAnnotation.IsSelected = false;
-            _selectedAnnotation.IsBeingEdited = false;
+            tab.SelectedAnnotation.IsSelected = false;
+            tab.SelectedAnnotation.IsBeingEdited = false;
         }
 
-        _selectedAnnotation = annotation;
-        if (_selectedAnnotation is not null)
+        tab.SelectedAnnotation = annotation;
+        if (tab.SelectedAnnotation is not null)
         {
-            _selectedAnnotation.IsSelected = true;
-            SyncStyleFrom(_selectedAnnotation.Color, _selectedAnnotation.FontSize);
+            tab.SelectedAnnotation.IsSelected = true;
+            if (ReferenceEquals(tab, _activeTab))
+                SyncStyleFrom(tab.SelectedAnnotation.Color, tab.SelectedAnnotation.FontSize);
         }
 
-        Raise(nameof(SelectedAnnotation));
-        Raise(nameof(HasSelectedAnnotation));
-        Raise(nameof(AnnotationHint));
-        CommandManager.InvalidateRequerySuggested();
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(SelectedAnnotation));
+            Raise(nameof(HasSelectedAnnotation));
+            Raise(nameof(AnnotationHint));
+            CommandManager.InvalidateRequerySuggested();
+        }
     }
 
     /// <summary>Altera a cor ativa; se houver editor aberto ou anotação selecionada, aplica imediatamente.</summary>
     public async Task SetAnnotationColorAsync(PdfColor color)
     {
         AnnotationColor = color;
-        if (_activeEditor is not null)
+        if (_activeTab?.ActiveEditor is { } editor)
         {
-            _activeEditor.Color = color;
+            editor.Color = color;
             return;
         }
 
-        if (_selectedAnnotation is not null)
+        if (_activeTab?.SelectedAnnotation is not null)
             await ApplyStyleToSelectedAnnotationAsync();
     }
 
@@ -993,10 +1108,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         TextAnnotationViewModel annotation, double newLeft, double newTop, double newWidth)
     {
         ArgumentNullException.ThrowIfNull(annotation);
-        if (_document is null || _isBusy || annotation.PageIndex < 0 || annotation.PageIndex >= _pages.Count)
+        if (_activeTab is not { } tab || _isBusy || annotation.PageIndex < 0 || annotation.PageIndex >= tab.Pages.Count)
             return false;
 
-        var page = _pages[annotation.PageIndex];
+        var page = tab.Pages[annotation.PageIndex];
         const double margin = 4;
         var minWidth = Math.Min(40.0, Math.Max(20.0, page.WidthPoints - 2 * margin));
         var width = Math.Clamp(newWidth, minWidth, Math.Max(minWidth, page.WidthPoints - 2 * margin));
@@ -1007,15 +1122,15 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            var (_, updated) = await _document.UpdateFreeTextAsync(
+            var (_, updated) = await tab.Document.UpdateFreeTextAsync(
                 annotation.PageIndex, annotation.Id, left, top, width, annotation.Text, annotation.FontSize, annotation.Color);
-            RefreshPageAnnotations(annotation.PageIndex, selectId: updated.Id);
+            RefreshPageAnnotations(tab, annotation.PageIndex, selectId: updated.Id);
             return true;
         }
         catch (Exception ex)
         {
             ReportAnnotationError(ex);
-            RefreshPageAnnotations(annotation.PageIndex, selectId: annotation.Id);
+            RefreshPageAnnotations(tab, annotation.PageIndex, selectId: annotation.Id);
             return false;
         }
         finally
@@ -1028,25 +1143,25 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>Remove do PDF a anotação de texto atualmente selecionada.</summary>
     public async Task<bool> DeleteSelectedAnnotationAsync()
     {
-        if (_document is null || _selectedAnnotation is null || _isBusy) return false;
+        if (_activeTab is not { } tab || tab.SelectedAnnotation is null || _isBusy) return false;
 
-        var target = _selectedAnnotation;
+        var target = tab.SelectedAnnotation;
         var pageIndex = target.PageIndex;
-        CloseActiveEditorUi();
-        SelectAnnotation(null);
+        CloseActiveEditorUi(tab);
+        SelectAnnotation(tab, null);
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            await _document.RemoveAnnotationAsync(pageIndex, target.Id);
-            RefreshPageAnnotations(pageIndex, selectId: null);
+            await tab.Document.RemoveAnnotationAsync(pageIndex, target.Id);
+            RefreshPageAnnotations(tab, pageIndex, selectId: null);
             return true;
         }
         catch (Exception ex)
         {
             ReportAnnotationError(ex);
-            RefreshPageAnnotations(pageIndex, selectId: target.Id);
+            RefreshPageAnnotations(tab, pageIndex, selectId: target.Id);
             return false;
         }
         finally
@@ -1056,34 +1171,38 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private async Task<bool> CommitActiveEditorCoreAsync()
+    private async Task<bool> CommitActiveEditorCoreAsync(DocumentTabViewModel tab)
     {
-        if (_activeEditor is null || _document is null) return true;
+        if (tab.ActiveEditor is null) return true;
 
-        var editor = _activeEditor;
-        var existingTarget = _selectedAnnotation;
-        CloseActiveEditorUi();
+        var editor = tab.ActiveEditor;
+        var existingTarget = tab.SelectedAnnotation;
+        CloseActiveEditorUi(tab);
 
         if (string.IsNullOrWhiteSpace(editor.Text))
         {
             if (editor.ExistingAnnotationId is null)
             {
-                Raise(nameof(HasUnsavedChanges));
-                Raise(nameof(Title));
+                tab.NotifyUnsavedChangesChanged();
+                if (ReferenceEquals(tab, _activeTab))
+                {
+                    Raise(nameof(HasUnsavedChanges));
+                    Raise(nameof(Title));
+                }
                 return true;
             }
 
             try
             {
-                SelectAnnotation(null);
-                await _document.RemoveAnnotationAsync(editor.PageIndex, editor.ExistingAnnotationId);
-                RefreshPageAnnotations(editor.PageIndex, selectId: null);
+                SelectAnnotation(tab, null);
+                await tab.Document.RemoveAnnotationAsync(editor.PageIndex, editor.ExistingAnnotationId);
+                RefreshPageAnnotations(tab, editor.PageIndex, selectId: null);
                 return true;
             }
             catch (Exception ex)
             {
                 ReportAnnotationError(ex);
-                RefreshPageAnnotations(editor.PageIndex, selectId: editor.ExistingAnnotationId);
+                RefreshPageAnnotations(tab, editor.PageIndex, selectId: editor.ExistingAnnotationId);
                 return false;
             }
         }
@@ -1092,9 +1211,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         {
             if (editor.ExistingAnnotationId is null)
             {
-                await _document.AddFreeTextAsync(
+                await tab.Document.AddFreeTextAsync(
                     editor.PageIndex, editor.Left, editor.Top, editor.Width, editor.Text, editor.FontSize, editor.Color);
-                RefreshPageAnnotations(editor.PageIndex, selectId: null);
+                RefreshPageAnnotations(tab, editor.PageIndex, selectId: null);
             }
             else
             {
@@ -1104,15 +1223,19 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
                     && editor.Color == existingTarget.Color;
                 if (unchanged)
                 {
-                    Raise(nameof(HasUnsavedChanges));
-                    Raise(nameof(Title));
+                    tab.NotifyUnsavedChangesChanged();
+                    if (ReferenceEquals(tab, _activeTab))
+                    {
+                        Raise(nameof(HasUnsavedChanges));
+                        Raise(nameof(Title));
+                    }
                     return true;
                 }
 
-                var (_, updated) = await _document.UpdateFreeTextAsync(
+                var (_, updated) = await tab.Document.UpdateFreeTextAsync(
                     editor.PageIndex, editor.ExistingAnnotationId,
                     editor.Left, editor.Top, editor.Width, editor.Text, editor.FontSize, editor.Color);
-                RefreshPageAnnotations(editor.PageIndex, selectId: updated.Id);
+                RefreshPageAnnotations(tab, editor.PageIndex, selectId: updated.Id);
             }
 
             return true;
@@ -1120,17 +1243,21 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         catch (Exception ex)
         {
             ReportAnnotationError(ex);
-            Raise(nameof(HasUnsavedChanges));
-            Raise(nameof(Title));
+            tab.NotifyUnsavedChangesChanged();
+            if (ReferenceEquals(tab, _activeTab))
+            {
+                Raise(nameof(HasUnsavedChanges));
+                Raise(nameof(Title));
+            }
             return false;
         }
     }
 
     private async Task ApplyStyleToSelectedAnnotationAsync()
     {
-        if (_document is null || _selectedAnnotation is null || _isBusy) return;
+        if (_activeTab is not { } tab || tab.SelectedAnnotation is null || _isBusy) return;
 
-        var target = _selectedAnnotation;
+        var target = tab.SelectedAnnotation;
         if (target.Color == _annotationColor && Math.Abs(target.FontSize - _annotationFontSize) < 0.001)
             return;
 
@@ -1138,10 +1265,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            var (_, updated) = await _document.UpdateFreeTextAsync(
+            var (_, updated) = await tab.Document.UpdateFreeTextAsync(
                 target.PageIndex, target.Id, target.Left, target.Top, target.Width,
                 target.Text, _annotationFontSize, _annotationColor);
-            RefreshPageAnnotations(target.PageIndex, selectId: updated.Id);
+            RefreshPageAnnotations(tab, target.PageIndex, selectId: updated.Id);
         }
         catch (Exception ex)
         {
@@ -1154,36 +1281,46 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private void AttachActiveEditor(PageViewModel page, ActiveTextEditorViewModel editor)
+    private void AttachActiveEditor(DocumentTabViewModel tab, PageViewModel page, ActiveTextEditorViewModel editor)
     {
         editor.TextChanged = () =>
         {
-            Raise(nameof(HasUnsavedChanges));
-            Raise(nameof(Title));
+            tab.NotifyUnsavedChangesChanged();
+            if (ReferenceEquals(tab, _activeTab))
+            {
+                Raise(nameof(HasUnsavedChanges));
+                Raise(nameof(Title));
+            }
         };
-        _activeEditor = editor;
+        tab.ActiveEditor = editor;
         page.ActiveEditor = editor;
-        Raise(nameof(ActiveEditor));
-        Raise(nameof(HasActiveEditor));
-        Raise(nameof(AnnotationHint));
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(ActiveEditor));
+            Raise(nameof(HasActiveEditor));
+            Raise(nameof(AnnotationHint));
+        }
     }
 
-    private void CloseActiveEditorUi()
+    private void CloseActiveEditorUi(DocumentTabViewModel tab)
     {
-        if (_activeEditor is null) return;
+        if (tab.ActiveEditor is null) return;
 
-        var editor = _activeEditor;
+        var editor = tab.ActiveEditor;
         editor.TextChanged = null;
-        _activeEditor = null;
+        tab.ActiveEditor = null;
 
-        if (editor.PageIndex >= 0 && editor.PageIndex < _pages.Count)
-            _pages[editor.PageIndex].ActiveEditor = null;
-        if (_selectedAnnotation is not null)
-            _selectedAnnotation.IsBeingEdited = false;
+        if (editor.PageIndex >= 0 && editor.PageIndex < tab.Pages.Count)
+            tab.Pages[editor.PageIndex].ActiveEditor = null;
+        if (tab.SelectedAnnotation is not null)
+            tab.SelectedAnnotation.IsBeingEdited = false;
 
-        Raise(nameof(ActiveEditor));
-        Raise(nameof(HasActiveEditor));
-        Raise(nameof(AnnotationHint));
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(ActiveEditor));
+            Raise(nameof(HasActiveEditor));
+            Raise(nameof(AnnotationHint));
+        }
     }
 
     private void SyncStyleFrom(PdfColor color, double fontSize)
@@ -1202,16 +1339,21 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     private void ReloadAllAnnotations()
     {
-        if (_document is null) return;
+        if (_activeTab is not null)
+            ReloadAllAnnotations(_activeTab);
+    }
 
+    private void ReloadAllAnnotations(DocumentTabViewModel tab)
+    {
         try
         {
-            var byPage = _document.GetAllFreeTextAnnotations();
-            for (var i = 0; i < _pages.Count; i++)
+            var byPage = tab.Document.GetAllFreeTextAnnotations();
+            for (var i = 0; i < tab.Pages.Count; i++)
             {
-                _pages[i].SetAnnotations(
+                tab.Pages[i].SetAnnotations(
                     byPage.TryGetValue(i, out var items) ? items : Array.Empty<FreeTextAnnotation>());
             }
+            tab.AnnotationsLoaded = true;
         }
         catch (Exception ex)
         {
@@ -1219,16 +1361,16 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         }
     }
 
-    private void RefreshPageAnnotations(int pageIndex, string? selectId)
+    private void RefreshPageAnnotations(DocumentTabViewModel tab, int pageIndex, string? selectId)
     {
-        if (_document is null || pageIndex < 0 || pageIndex >= _pages.Count) return;
+        if (pageIndex < 0 || pageIndex >= tab.Pages.Count) return;
 
-        var items = _document.GetFreeTextAnnotations(pageIndex);
-        _pages[pageIndex].SetAnnotations(items);
+        var items = tab.Document.GetFreeTextAnnotations(pageIndex);
+        tab.Pages[pageIndex].SetAnnotations(items);
         var toSelect = selectId is null
             ? null
-            : _pages[pageIndex].Annotations.FirstOrDefault(a => a.Id == selectId);
-        SelectAnnotation(toSelect);
+            : tab.Pages[pageIndex].Annotations.FirstOrDefault(a => a.Id == selectId);
+        SelectAnnotation(tab, toSelect);
     }
 
     private void ReportAnnotationError(Exception ex)
@@ -1237,47 +1379,64 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         ErrorOccurred?.Invoke($"Não foi possível editar a anotação.\n\n{reason}");
     }
 
-    /// <summary>Anexa um <see cref="EditableDocument"/> já aberto em memória (passa a ser dono do seu ciclo de vida).</summary>
+    /// <summary>Anexa um <see cref="EditableDocument"/> já aberto em memória como uma nova aba e a torna ativa.</summary>
     public void AttachDocument(EditableDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
 
-        var wasEmpty = !HasDocument;
-        CloseDocument();
+        var wasEmpty = _tabs.Count == 0;
+        var tab = new DocumentTabViewModel(document, () => _dpiScale);
+        document.Changed += OnDocumentChanged;
+        document.Saved += OnDocumentSaved;
 
-        _document = document;
-        _document.Changed += OnDocumentChanged;
-        _document.Saved += OnDocumentSaved;
-        _images = new PageImageRenderer(document);
-
-        var pages = document.PageSizes.Select((size, i) => new PageViewModel(i, size, this)).ToList();
-
-        _zoom = 1.0;
-        _scrollOffset = 0;
-        _currentPageIndex = 0;
-        _skipNextCurrentPageUpdate = false;
-        Pages = new ObservableCollection<PageViewModel>(pages);
-        FilePath = document.FilePath;
-
-        // Ao abrir o primeiro documento a barra de miniaturas aparece e estreita a área visível, então
-        // o ajuste à largura espera a janela medir a área já com a barra (próximo SetViewport).
+        // Ao abrir o primeiro documento a barra de miniaturas e a barra de abas aparecem e reduzem a área visível,
+        // então o ajuste à largura espera a janela medir a área já com elas (próximo SetViewport).
         // Também espera quando a janela ainda não mediu nada.
-        _pendingInitialFit = wasEmpty || _viewportWidth <= 0;
-        if (!_pendingInitialFit)
-            _zoom = PageLayout.InitialZoom(_viewportWidth, pages[0].WidthPoints);
+        tab.PendingInitialFit = wasEmpty || _viewportWidth <= 0;
+        if (!tab.PendingInitialFit && tab.Pages.Count > 0)
+            tab.Zoom = PageLayout.InitialZoom(_viewportWidth, tab.Pages[0].WidthPoints);
 
-        foreach (var page in pages)
-            page.ApplyZoom(_zoom);
-        Relayout();
+        foreach (var page in tab.Pages)
+            page.ApplyZoom(tab.Zoom);
+        Relayout(tab);
 
         if (_isAnnotationMode)
-            ReloadAllAnnotations();
+            ReloadAllAnnotations(tab);
 
         CancelRecentThumbnails();
         if (!string.IsNullOrWhiteSpace(document.FilePath))
             RecordRecentFile(document.FilePath);
 
+        _tabs.Add(tab);
+        SetActiveTab(tab);
+    }
+
+    private void SetActiveTab(DocumentTabViewModel? newTab)
+    {
+        if (ReferenceEquals(_activeTab, newTab)) return;
+
+        if (_activeTab is { } oldTab)
+        {
+            oldTab.IsActive = false;
+            oldTab.DeactivateAllPages();
+        }
+
+        _activeTab = newTab;
+        _skipNextCurrentPageUpdate = false;
+
+        if (newTab is not null)
+        {
+            newTab.IsActive = true;
+            if (_isAnnotationMode && !newTab.AnnotationsLoaded)
+                ReloadAllAnnotations(newTab);
+            if (newTab.SelectedAnnotation is { } selected)
+                SyncStyleFrom(selected.Color, selected.FontSize);
+        }
+
+        Raise(nameof(ActiveTab));
         Raise(nameof(Document));
+        Raise(nameof(Pages));
+        Raise(nameof(FilePath));
         Raise(nameof(HasDocument));
         Raise(nameof(HasUnsavedChanges));
         Raise(nameof(CanUndo));
@@ -1289,57 +1448,80 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         Raise(nameof(ZoomText));
         Raise(nameof(CurrentPageIndex));
         Raise(nameof(PageIndicator));
+        Raise(nameof(SelectedAnnotation));
+        Raise(nameof(HasSelectedAnnotation));
+        Raise(nameof(ActiveEditor));
+        Raise(nameof(HasActiveEditor));
+        Raise(nameof(AnnotationHint));
         CommandManager.InvalidateRequerySuggested();
 
-        ScrollToOffsetRequested?.Invoke(0, CenteredHorizontalOffset());
-        if (!_pendingInitialFit)
-            SyncVisiblePages(force: true); // com o ajuste pendente, as páginas visíveis são ativadas depois dele
+        if (newTab is not null)
+        {
+            ScrollToOffsetRequested?.Invoke(newTab.ScrollOffset, CenteredHorizontalOffset(newTab));
+            if (!newTab.PendingInitialFit)
+                SyncVisiblePages(newTab, force: true); // com o ajuste pendente, as páginas visíveis são ativadas depois dele
+        }
+        else
+        {
+            _ = LoadRecentThumbnailsAsync();
+        }
     }
 
     // ---- Atualização incremental após edição ----
 
     private void OnDocumentChanged(object? sender, DocumentChangedEventArgs e)
     {
-        if (!ReferenceEquals(sender, _document)) return;
-        ApplyDocumentChange(e.Change);
+        if (sender is not EditableDocument doc) return;
+        var tab = _tabs.FirstOrDefault(t => ReferenceEquals(t.Document, doc));
+        if (tab is null) return;
+
+        ApplyDocumentChange(tab, e.Change);
     }
 
     private void OnDocumentSaved(object? sender, EventArgs e)
     {
-        if (_document is null || !ReferenceEquals(sender, _document)) return;
-        FilePath = _document.FilePath;
-        if (!string.IsNullOrWhiteSpace(_document.FilePath))
-            RecordRecentFile(_document.FilePath);
-        Raise(nameof(HasUnsavedChanges));
-        Raise(nameof(Title));
-        CommandManager.InvalidateRequerySuggested();
+        if (sender is not EditableDocument doc) return;
+        var tab = _tabs.FirstOrDefault(t => ReferenceEquals(t.Document, doc));
+        if (tab is null) return;
+
+        tab.FilePath = doc.FilePath;
+        tab.NotifyUnsavedChangesChanged();
+        if (!string.IsNullOrWhiteSpace(doc.FilePath))
+            RecordRecentFile(doc.FilePath);
+
+        if (ReferenceEquals(tab, _activeTab))
+        {
+            Raise(nameof(FilePath));
+            Raise(nameof(HasUnsavedChanges));
+            Raise(nameof(Title));
+            CommandManager.InvalidateRequerySuggested();
+        }
     }
 
-    private void ApplyDocumentChange(DocumentChange change)
+    private void ApplyDocumentChange(DocumentTabViewModel tab, DocumentChange change)
     {
-        if (_document is null) return;
-
-        var newSizes = _document.PageSizes;
+        var newSizes = tab.Document.PageSizes;
         var modifiedSet = change.ModifiedIndexes.Count > 0 ? new HashSet<int>(change.ModifiedIndexes) : null;
+        var isActive = ReferenceEquals(tab, _activeTab);
 
         // Evita que ajustes intermediários da seleção da ListBox durante a mutação da coleção
         // disparem rolagens indesejadas.
         _updatingCurrentFromScroll = true;
         try
         {
-            ReconcilePages(change, newSizes, modifiedSet);
+            ReconcilePages(tab, change, newSizes, modifiedSet);
 
-            Relayout();
+            Relayout(tab);
 
             if (_viewportHeight > 0)
             {
-                _scrollOffset = Math.Clamp(_scrollOffset, 0, _layout.MaxScrollOffset(_viewportHeight));
-                _currentPageIndex = _layout.PageAtAnchor(_scrollOffset, _viewportHeight);
+                tab.ScrollOffset = Math.Clamp(tab.ScrollOffset, 0, tab.Layout.MaxScrollOffset(_viewportHeight));
+                tab.CurrentPageIndex = tab.Layout.PageAtAnchor(tab.ScrollOffset, _viewportHeight);
             }
             else
             {
-                _scrollOffset = Math.Max(0, _scrollOffset);
-                _currentPageIndex = Math.Clamp(_currentPageIndex, 0, Math.Max(0, _pages.Count - 1));
+                tab.ScrollOffset = Math.Max(0, tab.ScrollOffset);
+                tab.CurrentPageIndex = Math.Clamp(tab.CurrentPageIndex, 0, Math.Max(0, tab.Pages.Count - 1));
             }
         }
         finally
@@ -1349,36 +1531,43 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
         if (_isAnnotationMode)
         {
-            var selectedId = _selectedAnnotation?.Id;
-            ReloadAllAnnotations();
+            var selectedId = tab.SelectedAnnotation?.Id;
+            ReloadAllAnnotations(tab);
             if (selectedId is not null)
             {
-                var match = _pages
+                var match = tab.Pages
                     .SelectMany(p => p.Annotations)
                     .FirstOrDefault(a => a.Id == selectedId);
-                SelectAnnotation(match);
+                SelectAnnotation(tab, match);
             }
         }
 
-        Raise(nameof(HasUnsavedChanges));
-        Raise(nameof(CanUndo));
-        Raise(nameof(CanRedo));
-        Raise(nameof(Title));
-        Raise(nameof(CurrentPageIndex));
-        Raise(nameof(PageIndicator));
-        CommandManager.InvalidateRequerySuggested();
+        tab.NotifyUnsavedChangesChanged();
 
-        SyncVisiblePages(force: true);
+        if (isActive)
+        {
+            Raise(nameof(HasUnsavedChanges));
+            Raise(nameof(CanUndo));
+            Raise(nameof(CanRedo));
+            Raise(nameof(Title));
+            Raise(nameof(CurrentPageIndex));
+            Raise(nameof(PageIndicator));
+            CommandManager.InvalidateRequerySuggested();
 
-        ScrollToOffsetRequested?.Invoke(_scrollOffset, null);
+            SyncVisiblePages(tab, force: true);
+
+            ScrollToOffsetRequested?.Invoke(tab.ScrollOffset, null);
+        }
     }
 
-    private void ReconcilePages(
+    private static void ReconcilePages(
+        DocumentTabViewModel tab,
         DocumentChange change,
         IReadOnlyList<PdfPageSize> newSizes,
         HashSet<int>? modifiedSet)
     {
-        var oldPages = _pages.ToArray();
+        var pages = tab.Pages;
+        var oldPages = pages.ToArray();
         var target = new PageViewModel[newSizes.Count];
         var keep = new HashSet<PageViewModel>(newSizes.Count);
         for (var i = 0; i < newSizes.Count; i++)
@@ -1389,40 +1578,40 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             {
                 vm = oldPages[oldIndex];
                 if (modifiedSet is not null && modifiedSet.Contains(i))
-                    vm.UpdatePage(i, newSizes[i], _zoom);
+                    vm.UpdatePage(i, newSizes[i], tab.Zoom);
                 else
                     vm.SetIndex(i);
             }
             else
             {
-                vm = new PageViewModel(i, newSizes[i], this);
-                vm.ApplyZoom(_zoom);
+                vm = new PageViewModel(i, newSizes[i], tab);
+                vm.ApplyZoom(tab.Zoom);
             }
 
             target[i] = vm;
             keep.Add(vm);
         }
 
-        for (var i = _pages.Count - 1; i >= 0; i--)
+        for (var i = pages.Count - 1; i >= 0; i--)
         {
-            if (!keep.Contains(_pages[i]))
+            if (!keep.Contains(pages[i]))
             {
-                _pages[i].Shutdown();
-                _pages.RemoveAt(i);
+                pages[i].Shutdown();
+                pages.RemoveAt(i);
             }
         }
 
         for (var i = 0; i < target.Length; i++)
         {
-            if (i < _pages.Count && ReferenceEquals(_pages[i], target[i]))
+            if (i < pages.Count && ReferenceEquals(pages[i], target[i]))
                 continue;
 
             var existingIndex = -1;
             if (change.NewToOldPageMap[i] >= 0)
             {
-                for (var j = i + 1; j < _pages.Count; j++)
+                for (var j = i + 1; j < pages.Count; j++)
                 {
-                    if (ReferenceEquals(_pages[j], target[i]))
+                    if (ReferenceEquals(pages[j], target[i]))
                     {
                         existingIndex = j;
                         break;
@@ -1431,9 +1620,9 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             }
 
             if (existingIndex >= 0)
-                _pages.Move(existingIndex, i);
+                pages.Move(existingIndex, i);
             else
-                _pages.Insert(i, target[i]);
+                pages.Insert(i, target[i]);
         }
     }
 
@@ -1442,69 +1631,72 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     /// <summary>A janela chama quando a rolagem ou o tamanho da área das páginas muda.</summary>
     public void SetViewport(double verticalOffset, double viewportWidth, double viewportHeight)
     {
-        _scrollOffset = verticalOffset;
         _viewportWidth = viewportWidth;
         _viewportHeight = viewportHeight;
 
-        if (_pendingInitialFit && _viewportWidth > 0 && _pages.Count > 0)
+        if (_activeTab is not { } tab) return;
+
+        tab.ScrollOffset = verticalOffset;
+
+        if (tab.PendingInitialFit && _viewportWidth > 0 && tab.Pages.Count > 0)
         {
-            _pendingInitialFit = false;
-            SetZoom(PageLayout.InitialZoom(_viewportWidth, _pages[0].WidthPoints), keepAnchor: false);
+            tab.PendingInitialFit = false;
+            SetZoom(PageLayout.InitialZoom(_viewportWidth, tab.Pages[0].WidthPoints), keepAnchor: false);
         }
 
-        SyncVisiblePages(force: false);
+        SyncVisiblePages(tab, force: false);
 
         if (_skipNextCurrentPageUpdate)
             _skipNextCurrentPageUpdate = false; // acabamos de rolar a pedido do usuário: mantém a página escolhida
         else
-            UpdateCurrentPageFromScroll();
+            UpdateCurrentPageFromScroll(tab);
     }
 
-    private void SyncVisiblePages(bool force)
+    private void SyncVisiblePages(DocumentTabViewModel tab, bool force)
     {
-        if (_pages.Count == 0)
+        if (tab.Pages.Count == 0)
         {
-            _activeFirst = -1;
-            _activeLast = -2;
+            tab.ActiveFirst = -1;
+            tab.ActiveLast = -2;
             return;
         }
 
-        var (first, last) = _layout.ActiveRange(_scrollOffset, _viewportHeight);
+        var (first, last) = tab.Layout.ActiveRange(tab.ScrollOffset, _viewportHeight);
 
         if (force)
         {
-            for (var i = 0; i < _pages.Count; i++)
+            for (var i = 0; i < tab.Pages.Count; i++)
             {
                 if (i >= first && i <= last)
-                    _pages[i].ActivatePage();
+                    tab.Pages[i].ActivatePage();
                 else
-                    _pages[i].DeactivatePage();
+                    tab.Pages[i].DeactivatePage();
             }
 
-            _activeFirst = first;
-            _activeLast = last;
+            tab.ActiveFirst = first;
+            tab.ActiveLast = last;
             return;
         }
 
-        if (first == _activeFirst && last == _activeLast) return;
+        if (first == tab.ActiveFirst && last == tab.ActiveLast) return;
 
-        for (var i = _activeFirst; i <= _activeLast; i++)
-            if ((i < first || i > last) && i >= 0 && i < _pages.Count)
-                _pages[i].DeactivatePage();
+        for (var i = tab.ActiveFirst; i <= tab.ActiveLast; i++)
+            if ((i < first || i > last) && i >= 0 && i < tab.Pages.Count)
+                tab.Pages[i].DeactivatePage();
 
         for (var i = first; i <= last; i++)
-            if (i < _activeFirst || i > _activeLast)
-                _pages[i].ActivatePage();
+            if (i < tab.ActiveFirst || i > tab.ActiveLast)
+                tab.Pages[i].ActivatePage();
 
-        _activeFirst = first;
-        _activeLast = last;
+        tab.ActiveFirst = first;
+        tab.ActiveLast = last;
     }
 
-    private void UpdateCurrentPageFromScroll()
+    private void UpdateCurrentPageFromScroll(DocumentTabViewModel tab)
     {
-        if (_pages.Count == 0) return;
+        if (tab.Pages.Count == 0) return;
 
-        var index = _layout.PageAtAnchor(_scrollOffset, _viewportHeight);
+        var index = tab.Layout.PageAtAnchor(tab.ScrollOffset, _viewportHeight);
         _updatingCurrentFromScroll = true;
         try { CurrentPageIndex = index; }
         finally { _updatingCurrentFromScroll = false; }
@@ -1512,49 +1704,50 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     // ---- Zoom ----
 
-    public void ZoomIn() => SetZoom(PageLayout.NextZoomStep(_zoom));
+    public void ZoomIn() => SetZoom(PageLayout.NextZoomStep(Zoom));
 
-    public void ZoomOut() => SetZoom(PageLayout.PreviousZoomStep(_zoom));
+    public void ZoomOut() => SetZoom(PageLayout.PreviousZoomStep(Zoom));
 
     /// <summary>Ajusta o zoom para a largura da página atual caber na área visível.</summary>
     public void FitWidth()
     {
-        if (_pages.Count == 0 || _viewportWidth <= 0) return;
-        SetZoom(PageLayout.FitWidthZoom(_viewportWidth, _pages[_currentPageIndex].WidthPoints));
+        if (_activeTab is not { } tab || tab.Pages.Count == 0 || _viewportWidth <= 0) return;
+        SetZoom(PageLayout.FitWidthZoom(_viewportWidth, tab.Pages[tab.CurrentPageIndex].WidthPoints));
     }
 
     /// <summary>Muda o zoom mantendo, se possível, o mesmo ponto do documento na área visível.</summary>
     public void SetZoom(double zoom, bool keepAnchor = true)
     {
-        if (_pages.Count == 0) return;
+        if (_activeTab is not { } tab || tab.Pages.Count == 0) return;
 
         zoom = Math.Clamp(zoom, PageLayout.MinZoom, PageLayout.MaxZoom);
-        if (Math.Abs(zoom - _zoom) < 0.0001) return;
+        if (Math.Abs(zoom - tab.Zoom) < 0.0001) return;
 
-        var anchor = _layout.AnchorAt(_scrollOffset, _viewportHeight);
+        var anchor = tab.Layout.AnchorAt(tab.ScrollOffset, _viewportHeight);
 
-        _zoom = zoom;
-        foreach (var page in _pages)
+        tab.Zoom = zoom;
+        foreach (var page in tab.Pages)
             page.ApplyZoom(zoom);
-        Relayout();
+        Relayout(tab);
 
         Raise(nameof(Zoom));
         Raise(nameof(ZoomText));
 
-        _scrollOffset = keepAnchor ? _layout.ScrollOffsetForAnchor(anchor, _viewportHeight) : 0;
+        tab.ScrollOffset = keepAnchor ? tab.Layout.ScrollOffsetForAnchor(anchor, _viewportHeight) : 0;
 
-        SyncVisiblePages(force: false);
-        ScrollToOffsetRequested?.Invoke(_scrollOffset, CenteredHorizontalOffset());
+        SyncVisiblePages(tab, force: false);
+        ScrollToOffsetRequested?.Invoke(tab.ScrollOffset, CenteredHorizontalOffset(tab));
     }
 
-    private void Relayout()
+    private static void Relayout(DocumentTabViewModel tab)
     {
-        _layout.Arrange(_pages.Select(page => (page.DisplayWidth, page.DisplayHeight)).ToArray());
-        for (var i = 0; i < _pages.Count; i++)
-            _pages[i].Top = _layout.Tops[i];
+        tab.Layout.Arrange(tab.Pages.Select(page => (page.DisplayWidth, page.DisplayHeight)).ToArray());
+        for (var i = 0; i < tab.Pages.Count; i++)
+            tab.Pages[i].Top = tab.Layout.Tops[i];
     }
 
-    private double CenteredHorizontalOffset() => _layout.CenteredHorizontalOffset(_viewportWidth);
+    private double CenteredHorizontalOffset(DocumentTabViewModel tab)
+        => tab.Layout.CenteredHorizontalOffset(_viewportWidth);
 
     // ---- Arquivos recentes ----
 
@@ -1655,32 +1848,20 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
 
     // ---- Encerramento ----
 
-    private void CloseDocument()
+    private void DisposeTab(DocumentTabViewModel tab)
     {
-        CloseActiveEditorUi();
-        SelectAnnotation(null);
-
-        if (_document is not null)
-        {
-            _document.Changed -= OnDocumentChanged;
-            _document.Saved -= OnDocumentSaved;
-        }
-
-        foreach (var page in _pages)
-            page.Shutdown();
-
-        _activeFirst = -1;
-        _activeLast = -2;
-        _images = null;
-        _document?.Dispose();
-        _document = null;
-        Raise(nameof(CanUndo));
-        Raise(nameof(CanRedo));
+        tab.Document.Changed -= OnDocumentChanged;
+        tab.Document.Saved -= OnDocumentSaved;
+        tab.Dispose();
     }
 
     public void Dispose()
     {
         CancelRecentThumbnails();
-        CloseDocument();
+        _activeTab = null;
+        var tabs = _tabs.ToArray();
+        _tabs.Clear();
+        foreach (var tab in tabs)
+            DisposeTab(tab);
     }
 }
