@@ -44,6 +44,9 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.SaveCommand, Key.S);
         AddKeyBinding(_viewModel.SaveAsCommand, Key.S, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.PrintCommand, Key.P);
+        AddKeyBinding(_viewModel.UndoCommand, Key.Z);
+        AddKeyBinding(_viewModel.RedoCommand, Key.Z, ModifierKeys.Control | ModifierKeys.Shift);
+        AddKeyBinding(_viewModel.RedoCommand, Key.Y);
         AddKeyBinding(_viewModel.ToggleAnnotationModeCommand, Key.A, ModifierKeys.Control | ModifierKeys.Shift);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.OemPlus);
         AddKeyBinding(_viewModel.ZoomInCommand, Key.Add);
@@ -54,7 +57,7 @@ public partial class MainWindow : Window
         AddKeyBinding(_viewModel.FitWidthCommand, Key.D9);
         AddKeyBinding(_viewModel.FitWidthCommand, Key.NumPad9);
 
-        PreviewKeyDown += CancelPrintOnEscape;
+        PreviewKeyDown += Window_PreviewKeyDown;
         Loaded += OnLoaded;
         Closed += (_, _) => _viewModel.Dispose();
     }
@@ -218,12 +221,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CancelPrintOnEscape(object sender, KeyEventArgs e)
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape || _printWriter is null) return;
-        _printWriter.CancelAsync();
-        ShowPrintStatus("Cancelando a impressão…");
-        e.Handled = true;
+        if (e.Key == Key.Escape && _printWriter is not null)
+        {
+            _printWriter.CancelAsync();
+            ShowPrintStatus("Cancelando a impressão…");
+            e.Handled = true;
+            return;
+        }
+
+        // Enquanto digita na caixa de texto, Ctrl+Z/Ctrl+Y pertencem ao próprio TextBox;
+        // bloqueamos Ctrl+Shift+Z para o InputBinding da janela não desfazer/refazer o PDF inteiro.
+        if (Keyboard.FocusedElement is TextBox
+            && e.Key == Key.Z
+            && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            e.Handled = true;
+        }
     }
 
     private void ShowPrintStatus(string? text)

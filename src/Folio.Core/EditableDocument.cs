@@ -6,25 +6,50 @@ namespace Folio.Core;
 /// </summary>
 public sealed class EditableDocument : IDisposable
 {
+    /// <summary>Limite padrão de passos mantidos na pilha de desfazer por documento.</summary>
+    public const int DefaultMaxUndoSteps = 50;
+
+    /// <summary>Limite padrão de memória do histórico (desfazer + refazer) por documento: 128 MB.</summary>
+    public const long DefaultMaxHistoryBytes = 128L * 1024 * 1024;
+
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _editGate = new(1, 1);
     private readonly IPdfEditor _editor;
+    private readonly int _maxUndoSteps;
+    private readonly long _maxHistoryBytes;
+    private readonly List<HistoryEntry> _undoStack = new();
+    private readonly List<HistoryEntry> _redoStack = new();
 
     // Sempre alocado no heap de objetos fixados e nunca modificado após criado,
     // podendo ser compartilhado com segurança com o PdfRenderer atual.
     private byte[] _bytes;
     private PdfRenderer? _renderer;
     private string? _filePath;
-    private long _revision;
-    private bool _hasUnsavedChanges;
+    private long _historyBytes;
+    private long _currentStateId;
+    private long _savedStateId;
+    private long _nextStateId = 1;
     private bool _disposed;
 
-    private EditableDocument(byte[] pinnedBytes, PdfRenderer renderer, string? filePath, IPdfEditor editor)
+    private sealed record HistoryEntry(byte[] Bytes, long StateId, DocumentChange ForwardChange);
+
+    private EditableDocument(
+        byte[] pinnedBytes,
+        PdfRenderer renderer,
+        string? filePath,
+        IPdfEditor editor,
+        int maxUndoSteps,
+        long maxHistoryBytes)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxUndoSteps);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxHistoryBytes);
+
         _bytes = pinnedBytes;
         _renderer = renderer;
         _filePath = filePath;
         _editor = editor;
+        _maxUndoSteps = maxUndoSteps;
+        _maxHistoryBytes = maxHistoryBytes;
     }
 
     /// <summary>
@@ -56,10 +81,40 @@ public sealed class EditableDocument : IDisposable
         get { lock (_stateLock) return _filePath; }
     }
 
-    /// <summary>Indica se houve edições desde a abertura ou desde a última gravação.</summary>
+    /// <summary>Indica se o estado atual difere da abertura ou da última gravação.</summary>
     public bool HasUnsavedChanges
     {
-        get { lock (_stateLock) return _hasUnsavedChanges; }
+        get { lock (_stateLock) return _currentStateId != _savedStateId; }
+    }
+
+    /// <summary>Indica se há ao menos uma edição disponível para desfazer.</summary>
+    public bool CanUndo
+    {
+        get { lock (_stateLock) return !_disposed && _undoStack.Count > 0; }
+    }
+
+    /// <summary>Indica se há ao menos uma edição desfeita disponível para refazer.</summary>
+    public bool CanRedo
+    {
+        get { lock (_stateLock) return !_disposed && _redoStack.Count > 0; }
+    }
+
+    /// <summary>Quantidade de passos atualmente armazenados na pilha de desfazer.</summary>
+    public int UndoCount
+    {
+        get { lock (_stateLock) return _undoStack.Count; }
+    }
+
+    /// <summary>Quantidade de passos atualmente armazenados na pilha de refazer.</summary>
+    public int RedoCount
+    {
+        get { lock (_stateLock) return _redoStack.Count; }
+    }
+
+    /// <summary>Total aproximado de bytes retidos pelo histórico de desfazer e refazer.</summary>
+    public long HistoryBytes
+    {
+        get { lock (_stateLock) return _historyBytes; }
     }
 
     /// <summary>Número atual de páginas.</summary>
@@ -95,22 +150,31 @@ public sealed class EditableDocument : IDisposable
     /// Abre um PDF do disco para edição em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.
     /// <paramref name="editor"/> é o motor das edições; o padrão é o <see cref="DefaultEditor"/>.
     /// </summary>
-    public static EditableDocument Open(string path, IPdfEditor? editor = null)
+    public static EditableDocument Open(
+        string path,
+        IPdfEditor? editor = null,
+        int maxUndoSteps = DefaultMaxUndoSteps,
+        long maxHistoryBytes = DefaultMaxHistoryBytes)
     {
         var pinned = PdfRenderer.ReadPinnedFile(path);
         var renderer = PdfRenderer.OpenPinned(pinned);
-        return new EditableDocument(pinned, renderer, path, editor ?? DefaultEditor);
+        return new EditableDocument(pinned, renderer, path, editor ?? DefaultEditor, maxUndoSteps, maxHistoryBytes);
     }
 
     /// <summary>Abre um PDF a partir de bytes já em memória. Lança <see cref="PdfOpenException"/> se não for possível abrir.</summary>
-    public static EditableDocument Open(ReadOnlySpan<byte> pdfBytes, string? filePath = null, IPdfEditor? editor = null)
+    public static EditableDocument Open(
+        ReadOnlySpan<byte> pdfBytes,
+        string? filePath = null,
+        IPdfEditor? editor = null,
+        int maxUndoSteps = DefaultMaxUndoSteps,
+        long maxHistoryBytes = DefaultMaxHistoryBytes)
     {
         if (pdfBytes.IsEmpty)
             throw new PdfOpenException(PdfOpenFailure.InvalidFormat, "O arquivo está vazio.");
 
         var pinned = PdfRenderer.PinCopy(pdfBytes);
         var renderer = PdfRenderer.OpenPinned(pinned);
-        return new EditableDocument(pinned, renderer, filePath, editor ?? DefaultEditor);
+        return new EditableDocument(pinned, renderer, filePath, editor ?? DefaultEditor, maxUndoSteps, maxHistoryBytes);
     }
 
     /// <summary>Renderiza a página <paramref name="pageIndex"/> usando o <see cref="PdfRenderer"/> atual.</summary>
@@ -173,7 +237,7 @@ public sealed class EditableDocument : IDisposable
         lock (_stateLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _hasUnsavedChanges = false;
+            _savedStateId = _currentStateId;
             if (newFilePath is not null)
                 _filePath = newFilePath;
         }
@@ -183,20 +247,20 @@ public sealed class EditableDocument : IDisposable
 
     private void SaveCore(string? targetPath)
     {
-        var (bytes, revision, destination) = CaptureSaveSnapshot(targetPath);
+        var (bytes, stateId, destination) = CaptureSaveSnapshot(targetPath);
         AtomicFileWriter.Write(destination, bytes);
-        CommitSaved(revision, targetPath);
+        CommitSaved(stateId, targetPath);
     }
 
     private async Task SaveCoreAsync(string? targetPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var (bytes, revision, destination) = CaptureSaveSnapshot(targetPath);
+        var (bytes, stateId, destination) = CaptureSaveSnapshot(targetPath);
         await Task.Run(() => AtomicFileWriter.Write(destination, bytes), cancellationToken);
-        CommitSaved(revision, targetPath);
+        CommitSaved(stateId, targetPath);
     }
 
-    private (byte[] Bytes, long Revision, string Destination) CaptureSaveSnapshot(string? targetPath)
+    private (byte[] Bytes, long StateId, string Destination) CaptureSaveSnapshot(string? targetPath)
     {
         lock (_stateLock)
         {
@@ -208,11 +272,11 @@ public sealed class EditableDocument : IDisposable
                     "O documento ainda não tem um caminho de arquivo. Use SaveAs para escolher onde salvar.");
             }
 
-            return (_bytes, _revision, destination);
+            return (_bytes, _currentStateId, destination);
         }
     }
 
-    private void CommitSaved(long savedRevision, string? newFilePath)
+    private void CommitSaved(long savedStateId, string? newFilePath)
     {
         lock (_stateLock)
         {
@@ -220,9 +284,9 @@ public sealed class EditableDocument : IDisposable
             if (newFilePath is not null)
                 _filePath = newFilePath;
 
-            // Só limpa o indicador se nenhuma edição nova tiver entrado enquanto gravávamos no disco.
-            if (_revision == savedRevision)
-                _hasUnsavedChanges = false;
+            // Registra o identificador que foi para o disco: se nenhuma edição entrou no meio do caminho,
+            // HasUnsavedChanges vira false; se entrou e depois o usuário desfizer até este ponto, também volta a false.
+            _savedStateId = savedStateId;
         }
 
         Saved?.Invoke(this, EventArgs.Empty);
@@ -360,7 +424,7 @@ public sealed class EditableDocument : IDisposable
                 () => BuildNextState(snapshot, oldPageCount, edit),
                 cancellationToken);
 
-            var oldRenderer = Commit(pinnedBytes, newRenderer, markUnsaved);
+            var oldRenderer = Commit(pinnedBytes, newRenderer, change, markUnsaved);
             try
             {
                 Changed?.Invoke(this, new DocumentChangedEventArgs(change));
@@ -378,6 +442,134 @@ public sealed class EditableDocument : IDisposable
         }
     }
 
+    /// <summary>
+    /// Desfaz a última edição fora da thread chamadora, restaura o <see cref="PdfRenderer"/> para o estado anterior
+    /// e dispara <see cref="Changed"/> com a mudança inversa. Devolve <c>null</c> se não houver o que desfazer.
+    /// </summary>
+    public async Task<DocumentChange?> UndoAsync(CancellationToken cancellationToken = default)
+    {
+        await _editGate.WaitAsync(cancellationToken);
+        try
+        {
+            HistoryEntry? target;
+            byte[] currentBytes;
+            long currentStateId;
+            lock (_stateLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_undoStack.Count == 0)
+                    return null;
+
+                target = _undoStack[^1];
+                currentBytes = _bytes;
+                currentStateId = _currentStateId;
+            }
+
+            var newRenderer = await Task.Run(() => PdfRenderer.OpenPinned(target.Bytes), cancellationToken);
+            var inverseChange = target.ForwardChange.Invert();
+
+            PdfRenderer oldRenderer;
+            lock (_stateLock)
+            {
+                if (_disposed)
+                {
+                    newRenderer.Dispose();
+                    throw new ObjectDisposedException(nameof(EditableDocument));
+                }
+
+                _undoStack.RemoveAt(_undoStack.Count - 1);
+                _historyBytes -= target.Bytes.Length;
+
+                var redoEntry = new HistoryEntry(currentBytes, currentStateId, target.ForwardChange);
+                _redoStack.Add(redoEntry);
+                _historyBytes += redoEntry.Bytes.Length;
+                TrimRedoToMemoryLimitLocked();
+
+                oldRenderer = _renderer!;
+                _bytes = target.Bytes;
+                _renderer = newRenderer;
+                _currentStateId = target.StateId;
+            }
+
+            try
+            {
+                Changed?.Invoke(this, new DocumentChangedEventArgs(inverseChange));
+            }
+            finally
+            {
+                await Task.Run(oldRenderer.Dispose, CancellationToken.None);
+            }
+
+            return inverseChange;
+        }
+        finally
+        {
+            _editGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Refaz a última edição desfeita fora da thread chamadora, restaura o <see cref="PdfRenderer"/> e dispara
+    /// <see cref="Changed"/> com a mudança original. Devolve <c>null</c> se não houver o que refazer.
+    /// </summary>
+    public async Task<DocumentChange?> RedoAsync(CancellationToken cancellationToken = default)
+    {
+        await _editGate.WaitAsync(cancellationToken);
+        try
+        {
+            HistoryEntry? target;
+            byte[] currentBytes;
+            long currentStateId;
+            lock (_stateLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_redoStack.Count == 0)
+                    return null;
+
+                target = _redoStack[^1];
+                currentBytes = _bytes;
+                currentStateId = _currentStateId;
+            }
+
+            var newRenderer = await Task.Run(() => PdfRenderer.OpenPinned(target.Bytes), cancellationToken);
+
+            PdfRenderer oldRenderer;
+            lock (_stateLock)
+            {
+                if (_disposed)
+                {
+                    newRenderer.Dispose();
+                    throw new ObjectDisposedException(nameof(EditableDocument));
+                }
+
+                _redoStack.RemoveAt(_redoStack.Count - 1);
+                _historyBytes -= target.Bytes.Length;
+
+                PushUndoLocked(new HistoryEntry(currentBytes, currentStateId, target.ForwardChange));
+
+                oldRenderer = _renderer!;
+                _bytes = target.Bytes;
+                _renderer = newRenderer;
+                _currentStateId = target.StateId;
+            }
+
+            try
+            {
+                Changed?.Invoke(this, new DocumentChangedEventArgs(target.ForwardChange));
+            }
+            finally
+            {
+                await Task.Run(oldRenderer.Dispose, CancellationToken.None);
+            }
+
+            return target.ForwardChange;
+        }
+        finally
+        {
+            _editGate.Release();
+        }
+    }
+
     public void Dispose()
     {
         PdfRenderer? renderer;
@@ -387,6 +579,8 @@ public sealed class EditableDocument : IDisposable
             _disposed = true;
             renderer = _renderer;
             _renderer = null;
+            ClearUndoStackLocked();
+            ClearRedoStackLocked();
         }
 
         renderer?.Dispose();
@@ -427,7 +621,7 @@ public sealed class EditableDocument : IDisposable
         return (pinned, renderer, change);
     }
 
-    private PdfRenderer Commit(byte[] pinnedBytes, PdfRenderer newRenderer, bool markUnsaved)
+    private PdfRenderer Commit(byte[] pinnedBytes, PdfRenderer newRenderer, DocumentChange change, bool markUnsaved)
     {
         lock (_stateLock)
         {
@@ -437,14 +631,69 @@ public sealed class EditableDocument : IDisposable
                 throw new ObjectDisposedException(nameof(EditableDocument));
             }
 
+            var previousBytes = _bytes;
+            var previousStateId = _currentStateId;
+            var newStateId = _nextStateId++;
+
             var oldRenderer = _renderer!;
             _bytes = pinnedBytes;
             _renderer = newRenderer;
-            _revision++;
-            if (markUnsaved)
-                _hasUnsavedChanges = true;
+            _currentStateId = newStateId;
+            if (!markUnsaved && _savedStateId == previousStateId)
+                _savedStateId = newStateId;
+
+            ClearRedoStackLocked();
+            PushUndoLocked(new HistoryEntry(previousBytes, previousStateId, change));
+
             return oldRenderer;
         }
+    }
+
+    private void PushUndoLocked(HistoryEntry entry)
+    {
+        if (_maxUndoSteps <= 0 || entry.Bytes.Length > _maxHistoryBytes)
+        {
+            // Um passo maior que o orçamento inteiro não pode ser guardado sem furar a sequência;
+            // limpamos os mais antigos para nunca desfazer pulando estados intermediários.
+            ClearUndoStackLocked();
+            return;
+        }
+
+        _undoStack.Add(entry);
+        _historyBytes += entry.Bytes.Length;
+        TrimUndoToLimitsLocked();
+    }
+
+    private void TrimUndoToLimitsLocked()
+    {
+        while (_undoStack.Count > _maxUndoSteps || (_historyBytes > _maxHistoryBytes && _undoStack.Count > 0))
+        {
+            _historyBytes -= _undoStack[0].Bytes.Length;
+            _undoStack.RemoveAt(0);
+        }
+    }
+
+    private void TrimRedoToMemoryLimitLocked()
+    {
+        while (_historyBytes > _maxHistoryBytes && _redoStack.Count > 0)
+        {
+            _historyBytes -= _redoStack[0].Bytes.Length;
+            _redoStack.RemoveAt(0);
+        }
+    }
+
+    private void ClearUndoStackLocked()
+    {
+        foreach (var entry in _undoStack)
+            _historyBytes -= entry.Bytes.Length;
+        _undoStack.Clear();
+    }
+
+    private void ClearRedoStackLocked()
+    {
+        foreach (var entry in _redoStack)
+            _historyBytes -= entry.Bytes.Length;
+        _redoStack.Clear();
     }
 
     private static byte[] ReadSourceBytes(string path)

@@ -70,6 +70,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         SaveCommand = new RelayCommand(() => _ = SaveAsync(), () => HasDocument && !_isBusy);
         SaveAsCommand = new RelayCommand(() => _ = SaveAsAsync(), () => HasDocument && !_isBusy);
         PrintCommand = new RelayCommand(() => _ = PrintAsync(), () => HasDocument && !_isBusy);
+        UndoCommand = new RelayCommand(() => _ = UndoAsync(), () => CanUndo && !_isBusy);
+        RedoCommand = new RelayCommand(() => _ = RedoAsync(), () => CanRedo && !_isBusy);
         ToggleAnnotationModeCommand = new RelayCommand(() => IsAnnotationMode = !IsAnnotationMode, () => HasDocument);
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
@@ -94,6 +96,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public ICommand SaveCommand { get; }
     public ICommand SaveAsCommand { get; }
     public ICommand PrintCommand { get; }
+    public ICommand UndoCommand { get; }
+    public ICommand RedoCommand { get; }
     public ICommand ToggleAnnotationModeCommand { get; }
     public ICommand SelectToolCommand { get; }
     public ICommand TextToolCommand { get; }
@@ -153,6 +157,10 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
     public bool HasDocument => _document is not null;
 
     public bool HasUnsavedChanges => (_document?.HasUnsavedChanges ?? false) || (_activeEditor?.HasPendingChanges ?? false);
+
+    public bool CanUndo => _document?.CanUndo ?? false;
+
+    public bool CanRedo => _document?.CanRedo ?? false;
 
     public bool IsBusy => _isBusy;
 
@@ -571,6 +579,40 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             ErrorOccurred?.Invoke($"Não foi possível imprimir: {ex.Message}");
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    /// <summary>Desfaz a última edição de página ou anotação no documento atual.</summary>
+    public Task<bool> UndoAsync()
+        => RunHistoryStepAsync(doc => doc.CanUndo ? doc.UndoAsync() : Task.FromResult<DocumentChange?>(null), "desfazer");
+
+    /// <summary>Refaz a última edição desfeita no documento atual.</summary>
+    public Task<bool> RedoAsync()
+        => RunHistoryStepAsync(doc => doc.CanRedo ? doc.RedoAsync() : Task.FromResult<DocumentChange?>(null), "refazer");
+
+    private async Task<bool> RunHistoryStepAsync(Func<EditableDocument, Task<DocumentChange?>> step, string verb)
+    {
+        if (_document is null || _isBusy) return false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            if (!await CommitActiveEditorCoreAsync())
+                return false;
+
+            var change = await step(_document);
+            return change is not null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            var reason = ex is PdfOpenException or PdfEditException ? ex.Message : $"Erro inesperado: {ex.Message}";
+            ErrorOccurred?.Invoke($"Não foi possível {verb} a alteração.\n\n{reason}");
+            return false;
         }
         finally
         {
@@ -1046,6 +1088,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         Raise(nameof(Document));
         Raise(nameof(HasDocument));
         Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(CanUndo));
+        Raise(nameof(CanRedo));
         Raise(nameof(IsSidebarShown));
         Raise(nameof(IsAnnotationBarShown));
         Raise(nameof(Title));
@@ -1109,7 +1153,22 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
             _updatingCurrentFromScroll = false;
         }
 
+        if (_isAnnotationMode)
+        {
+            var selectedId = _selectedAnnotation?.Id;
+            ReloadAllAnnotations();
+            if (selectedId is not null)
+            {
+                var match = _pages
+                    .SelectMany(p => p.Annotations)
+                    .FirstOrDefault(a => a.Id == selectedId);
+                SelectAnnotation(match);
+            }
+        }
+
         Raise(nameof(HasUnsavedChanges));
+        Raise(nameof(CanUndo));
+        Raise(nameof(CanRedo));
         Raise(nameof(Title));
         Raise(nameof(CurrentPageIndex));
         Raise(nameof(PageIndicator));
@@ -1324,6 +1383,8 @@ public sealed class MainViewModel : ObservableObject, IPageImageProvider, IDispo
         _images = null;
         _document?.Dispose();
         _document = null;
+        Raise(nameof(CanUndo));
+        Raise(nameof(CanRedo));
     }
 
     public void Dispose() => CloseDocument();

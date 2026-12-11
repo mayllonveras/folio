@@ -197,6 +197,53 @@ public sealed class DocumentChange
             inserted,
             Array.Empty<int>());
     }
+
+    /// <summary>
+    /// Produz a mudança inversa desta (de <see cref="NewPageCount"/> de volta para <see cref="OldPageCount"/>),
+    /// usada ao desfazer uma operação para atualizar só as páginas afetadas na interface.
+    /// </summary>
+    public DocumentChange Invert()
+    {
+        var map = new int[OldPageCount];
+        Array.Fill(map, -1);
+        for (var newIndex = 0; newIndex < NewToOldPageMap.Count; newIndex++)
+        {
+            var oldIndex = NewToOldPageMap[newIndex];
+            if (oldIndex >= 0)
+                map[oldIndex] = newIndex;
+        }
+
+        var inserted = new List<int>();
+        for (var oldIndex = 0; oldIndex < map.Length; oldIndex++)
+        {
+            if (map[oldIndex] < 0)
+                inserted.Add(oldIndex);
+        }
+
+        var removed = new List<int>();
+        for (var newIndex = 0; newIndex < NewToOldPageMap.Count; newIndex++)
+        {
+            if (NewToOldPageMap[newIndex] < 0)
+                removed.Add(newIndex);
+        }
+
+        var modified = new List<int>();
+        foreach (var newIndex in ModifiedIndexes)
+        {
+            var oldIndex = NewToOldPageMap[newIndex];
+            if (oldIndex >= 0)
+                modified.Add(oldIndex);
+        }
+        modified.Sort();
+
+        return new DocumentChange(
+            NewPageCount,
+            OldPageCount,
+            map,
+            removed.ToArray(),
+            inserted.ToArray(),
+            modified.ToArray());
+    }
 }
 
 /// <summary>Argumentos do evento <see cref="EditableDocument.Changed"/>.</summary>
