@@ -1,10 +1,10 @@
 ---
 name: anotacoes-no-pdf
-description: Como o Quilio grava anotações (destaque, caixa de texto): PDFsharp com /AP e Helvetica WinAnsi; por que não o PDFium
+description: Como o Quillio grava anotações (destaque, caixa de texto): PDFsharp com /AP e Helvetica WinAnsi; por que não o PDFium
 type: project
 ---
 
-Prova de conceito da issue #10 (2026-12-11). `PdfAnnotations` (Quilio.Core) grava `/Highlight` e `/FreeText` como
+Prova de conceito da issue #10 (2026-12-11). `PdfAnnotations` (Quillio.Core) grava `/Highlight` e `/FreeText` como
 anotações padrão, montando o dicionário com o PDFsharp 6.2.4, sempre com aparência própria (`/AP /N`):
 
 - **FreeText:** `/Contents` com o texto completo (UTF-16), `/DA` "/Helv N Tf r g b rg", `/BS /W 0` (sem isso a borda
@@ -24,6 +24,6 @@ Fora dela (grego, emoji) a aparência mostra "?", mas `/Contents` guarda o texto
 desenhado igual no PDFium e no Poppler. **Não verificado:** Acrobat, Edge/Chrome (usam PDFium), Preview do macOS, e
 se o Acrobat preserva a aparência ao editar. Páginas com `/Rotate` ou MediaBox fora da origem: as coordenadas são as do
 espaço da página, quem converte é a interface (#11). PDFs que o PDFsharp não abre (2 de 768) ainda não têm alternativa.
-Amostra para conferir à mão: rode os testes com `QUILIO_POC_OUTPUT=<pasta>`.
+Amostra para conferir à mão: rode os testes com `QUILLIO_POC_OUTPUT=<pasta>`.
 
 Relacionado: [[motor-de-edicao]], [[renderizacao-pdfium]], [[roteiro-nas-issues]].

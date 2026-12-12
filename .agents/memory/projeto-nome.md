@@ -1,11 +1,11 @@
 ---
 name: projeto-nome
-description: Nome Quilio (antes Folio), logo, escopo inicial e repositório do app de PDF para Windows
+description: Nome Quillio (antes Folio), logo, escopo inicial e repositório do app de PDF para Windows
 type: project
 ---
 
-O app se chama **Quilio** (até 2026-12-12 se chamava **Folio**; o usuário achou "Folio" cacofônico e escolheu
-Quilio, de *quill*). É um app nativo para Windows que emula o Preview do macOS para PDF.
+O app se chama **Quillio** (até 2026-12-12 se chamava **Folio**; o usuário achou "Folio" cacofônico e escolheu
+Quillio, de *quill*). É um app nativo para Windows que emula o Preview do macOS para PDF.
 Repositório: https://github.com/mayllonveras/folio (pasta local `C:\folio`). O repositório ainda não foi
 renomeado: isso é com o usuário.
 

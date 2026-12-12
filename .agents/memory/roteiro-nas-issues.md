@@ -1,6 +1,6 @@
 ---
 name: roteiro-nas-issues
-description: O plano de funcionalidades do Quilio vive nas issues do GitHub; a #37 é o roteiro com a ordem sugerida
+description: O plano de funcionalidades do Quillio vive nas issues do GitHub; a #37 é o roteiro com a ordem sugerida
 type: reference
 ---
 

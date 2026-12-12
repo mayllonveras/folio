@@ -1,6 +1,6 @@
 ---
 name: stack-proposta
-description: Stack do Quilio confirmada pelo usuário: WPF, PDFium para renderizar, PDFsharp 6.2.4 (MIT) para editar páginas em memória
+description: Stack do Quillio confirmada pelo usuário: WPF, PDFium para renderizar, PDFsharp 6.2.4 (MIT) para editar páginas em memória
 type: project
 ---
 

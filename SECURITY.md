@@ -2,7 +2,7 @@
 
 ## Versões com suporte
 
-O Quilio ainda não tem versão lançada. As correções de segurança entram na branch `main`.
+O Quillio ainda não tem versão lançada. As correções de segurança entram na branch `main`.
 
 ## Como relatar uma falha
 
@@ -11,7 +11,7 @@ O Quilio ainda não tem versão lançada. As correções de segurança entram na
 
 Inclua, se possível:
 
-- o que acontece e qual o impacto (por exemplo, um PDF que faz o Quilio travar, executar código ou ler arquivos
+- o que acontece e qual o impacto (por exemplo, um PDF que faz o Quillio travar, executar código ou ler arquivos
   que não deveria);
 - os passos para reproduzir e a versão (commit) usada;
 - um PDF de exemplo **sem dados pessoais**.
@@ -21,6 +21,6 @@ devido crédito, se você quiser.
 
 ## Escopo
 
-O Quilio abre PDFs de origem desconhecida, então interessam especialmente falhas na leitura e renderização de PDFs
+O Quillio abre PDFs de origem desconhecida, então interessam especialmente falhas na leitura e renderização de PDFs
 (PDFium, PDFsharp) e no tratamento de arquivos. Falhas nas próprias bibliotecas devem ser relatadas também aos
 projetos de origem: [PDFium](https://pdfium.googlesource.com/pdfium/) e [PDFsharp](https://github.com/empira/PDFsharp).

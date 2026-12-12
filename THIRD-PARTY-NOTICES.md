@@ -1,10 +1,10 @@
 # Avisos de terceiros
 
-O Quilio é distribuído sob a [licença MIT](LICENSE) e usa os componentes abaixo. Todos têm licenças permissivas,
-compatíveis com a MIT. Ao distribuir o Quilio compilado (instalador, `.zip`, release), inclua este arquivo e a
+O Quillio é distribuído sob a [licença MIT](LICENSE) e usa os componentes abaixo. Todos têm licenças permissivas,
+compatíveis com a MIT. Ao distribuir o Quillio compilado (instalador, `.zip`, release), inclua este arquivo e a
 pasta [`licenses/`](licenses/).
 
-| Componente | Versão | Uso no Quilio | Licença | Texto |
+| Componente | Versão | Uso no Quillio | Licença | Texto |
 | --- | --- | --- | --- | --- |
 | [PDFium](https://pdfium.googlesource.com/pdfium/) | o `pdfium.dll` do Docnet.Core 2.6.0 | abrir, renderizar e, como alternativa, editar páginas | BSD-3-Clause e Apache-2.0, com bibliotecas embutidas sob licenças próprias (libpng, libtiff, Anti-Grain Geometry, Little CMS, libjpeg-turbo, OpenJPEG, ICU, entre outras) | [licenses/PDFium-LICENSE.txt](licenses/PDFium-LICENSE.txt) |
 | [Docnet.Core](https://github.com/GowenGit/docnet) | 2.6.0 | só fornece o `pdfium.dll` | MIT | abaixo |
@@ -17,7 +17,7 @@ coverlet.collector (MIT).
 
 O PDFsharp está **fixado na 6.2.4**, a última versão MIT. A partir da 6.5.0 ele passou a ser AGPL-3.0 e verifica
 a licença em tempo de execução (`PdfSharpLicenseException`). Atualizar mudaria as obrigações de quem distribui o
-Quilio. Não atualize sem uma decisão explícita do mantenedor (ver `AGENTS.md`).
+Quillio. Não atualize sem uma decisão explícita do mantenedor (ver `AGENTS.md`).
 
 ## Docnet.Core: licença MIT
 

@@ -1,12 +1,12 @@
-# Quilio — instruções para agentes de IA
+# Quillio — instruções para agentes de IA
 
 Este arquivo é a **fonte única de regras** do projeto, lido por qualquer agente
 (Claude Code, Antigravity, Codex, Cursor etc.). Não duplique regras em
 `CLAUDE.md`, `GEMINI.md` ou configurações privadas de cada ferramenta: edite aqui.
 
-## O que é o Quilio
+## O que é o Quillio
 
-> **Nome (2026-12-12):** o app se chamava **Folio** e passou a se chamar **Quilio** por decisão do usuário. O
+> **Nome (2026-12-12):** o app se chamava **Folio** e passou a se chamar **Quillio** por decisão do usuário. O
 > repositório no GitHub ainda é `mayllonveras/folio` e a pasta local, `C:\folio`; não troque essas referências
 > enquanto o usuário não renomear o repositório. A lista de arquivos recentes é copiada de `%LOCALAPPDATA%\Folio`
 > na primeira execução (`RecentFilesStore.CopyLegacyFileIfMissing`).
@@ -25,18 +25,18 @@ do macOS para PDF. Escopo inicial:
 > **Decidido (2026-12-10): a interface é WPF.** O usuário confirmou WPF em vez de WinUI 3. Não proponha
 > migrar para WinUI 3 sem o usuário pedir. Um tema escuro/Fluent entra pela issue #30, dentro do WPF.
 
-- C# / .NET 8, **WPF** (confirmado pelo usuário). Solução `Quilio.sln`:
-  - `src/Quilio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
+- C# / .NET 8, **WPF** (confirmado pelo usuário). Solução `Quillio.sln`:
+  - `src/Quillio.App`: interface WPF (MVVM sem bibliotecas extras). `MainViewModel` guarda o documento, o
     zoom e a página atual; `PageViewModel` renderiza a imagem e a miniatura sob demanda;
     `PageLayout` faz os cálculos de posição, zoom e rolagem (sem WPF, com testes); `PageImageRenderer` renderiza
     fora da thread da interface;
-  - `src/Quilio.Core`: sem UI. `EditableDocument` (documento editável em memória; só conhece o motor pela
+  - `src/Quillio.Core`: sem UI. `EditableDocument` (documento editável em memória; só conhece o motor pela
     interface `IPdfEditor` e expõe apenas operações de edição `...Async`), com os motores `PdfSharpEditor`,
     `PdfiumEditor` e `FallbackPdfEditor`, que tenta o primeiro e, se ele lançar `PdfEditException`, o segundo.
     O motor padrão é `EditableDocument.DefaultEditor` = PDFsharp e, como alternativa, PDFium. `PdfRenderer`
     abre e renderiza com o PDFium;
-  - `tests/Quilio.Core.Tests`: testes xUnit do Core, inclusive a ida e volta com PDFs variados;
-  - `tests/Quilio.App.Tests`: testes xUnit do app (`PageViewModel`, `PageLayout`, zoom/rolagem e a atualização
+  - `tests/Quillio.Core.Tests`: testes xUnit do Core, inclusive a ida e volta com PDFs variados;
+  - `tests/Quillio.App.Tests`: testes xUnit do app (`PageViewModel`, `PageLayout`, zoom/rolagem e a atualização
     incremental do `MainViewModel`).
 - Exibição de PDF: **PDFium chamado direto por `DllImport`** (`PdfiumNative.cs`). O pacote `Docnet.Core`
   é usado apenas para trazer o `pdfium.dll`. **Não use o `DocLib`/`IDocReader` do Docnet**: ao fechar um
@@ -59,7 +59,7 @@ do macOS para PDF. Escopo inicial:
   caracteres fora dela saem como "?" na aparência, mas o texto inteiro fica em `/Contents`. Conferido no PDFium e no
   Poppler; Acrobat, Edge e Preview ainda precisam de conferência manual. Detalhes: memória
   [anotacoes-no-pdf](.agents/memory/anotacoes-no-pdf.md).
-- **Licença do Quilio: MIT** (decidida pelo usuário em 2026-12-11). Evitar bibliotecas AGPL/GPL ou pagas (ex.:
+- **Licença do Quillio: MIT** (decidida pelo usuário em 2026-12-11). Evitar bibliotecas AGPL/GPL ou pagas (ex.:
   iText) sem decisão explícita do usuário. Toda dependência distribuída com o app entra no
   `THIRD-PARTY-NOTICES.md` (e o texto da licença em `licenses/`, quando for longo).
 
@@ -68,14 +68,14 @@ do macOS para PDF. Escopo inicial:
 O .NET SDK pode não estar no PATH da sessão; se preciso, use `$env:PATH += ";C:\Program Files\dotnet"`.
 
 ```powershell
-dotnet build Quilio.sln
-dotnet test Quilio.sln
-dotnet run --project src/Quilio.App -- caminho\arquivo.pdf
+dotnet build Quillio.sln
+dotnet test Quillio.sln
+dotnet run --project src/Quillio.App -- caminho\arquivo.pdf
 ```
 
-Para gerar o executável autocontido da `main` (arquivo único em `publish\Quilio.exe`): `publicar.ps1` na raiz
+Para gerar o executável autocontido da `main` (arquivo único em `publish\Quillio.exe`): `publicar.ps1` na raiz
 (ou duplo clique em `publicar.cmd`); `-Local` compila a cópia de trabalho. O projeto define `AssemblyName` =
-`Quilio`, então o executável já sai como `Quilio.exe`. O `abrir-quilio.bat` só atualiza, compila em Release e abre o app.
+`Quillio`, então o executável já sai como `Quillio.exe`. O `abrir-quillio.bat` só atualiza, compila em Release e abre o app.
 
 ### Armadilhas conhecidas
 
@@ -97,9 +97,9 @@ Para gerar o executável autocontido da `main` (arquivo único em `publish\Quili
   dos JPEG fossem idênticos, e a versão regravada ficava até **mais** próxima de uma referência independente.
   Antes de concluir "perda de fidelidade", compare os bytes dos fluxos e use uma referência independente.
   Faça isso em memória, sem alterar nem versionar PDFs pessoais e sem imprimir nomes de arquivo.
-- **Se o app estiver aberto, a compilação falha ao copiar `Quilio.Core.dll` para `src/Quilio.App/bin`.** Não encerre
-  o app do usuário: compile os testes do app com `-o <pasta temporária>` (`dotnet build tests/Quilio.App.Tests -o ...`,
-  depois `dotnet test <pasta>\Quilio.App.Tests.dll`).
+- **Se o app estiver aberto, a compilação falha ao copiar `Quillio.Core.dll` para `src/Quillio.App/bin`.** Não encerre
+  o app do usuário: compile os testes do app com `-o <pasta temporária>` (`dotnet build tests/Quillio.App.Tests -o ...`,
+  depois `dotnet test <pasta>\Quillio.App.Tests.dll`).
 - **O resumo do `dotnet test` engana quando o processo de testes cai.** Uma execução abortada ainda imprime
   "Aprovado: N". Procure por "anulada", "AccessViolation" ou "Fatal error" na saída completa antes de
   concluir que passou. Para provar estabilidade, rode a suíte várias vezes (ex.: 30) e conte as quedas.
@@ -118,7 +118,7 @@ Home/End primeira/última página · PageUp/PageDown rolar · Delete exclui anot
 
 ## Arquitetura e boas práticas
 
-A arquitetura é deliberadamente simples, porque o Quilio é desenvolvido sobretudo com agentes de IA e, no
+A arquitetura é deliberadamente simples, porque o Quillio é desenvolvido sobretudo com agentes de IA e, no
 futuro, com colaboradores humanos. Cada camada extra é mais um arquivo a ler e mais um lugar onde esquecer uma
 mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arquitetura-para-ia.md).
 
@@ -138,7 +138,7 @@ mudança. Análise completa: memória [arquitetura-para-ia](.agents/memory/arqui
 
 ### Princípios
 
-- **Duas camadas, sem cerimônia.** `Quilio.Core` (sem UI) e `Quilio.App` (WPF/MVVM sem bibliotecas). Sem Clean
+- **Duas camadas, sem cerimônia.** `Quillio.Core` (sem UI) e `Quillio.App` (WPF/MVVM sem bibliotecas). Sem Clean
   Architecture, sem contêiner de injeção de dependência e sem camadas que só repassam chamadas: `new` explícito é
   rastreável por busca de texto; um contêiner só falha em tempo de execução.
 - **Interface só quando se paga:** quando há duas implementações reais (`IPdfEditor`) ou quando ela isola uma

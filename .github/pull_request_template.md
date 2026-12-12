@@ -13,7 +13,7 @@ Closes #
 
 ## Como foi testado
 
-- [ ] `dotnet build Quilio.sln` e `dotnet test Quilio.sln` passam
+- [ ] `dotnet build Quillio.sln` e `dotnet test Quillio.sln` passam
 - [ ] Testes novos ou ajustados para o comportamento alterado
 - [ ] Se mexeu no PDFium: a suíte foi rodada várias vezes, sem "anulada", "AccessViolation" ou "Fatal error"
 - [ ] Se mudou a interface: capturas de tela antes e depois abaixo
