@@ -119,7 +119,7 @@ public partial class MainWindow : Window
     {
         _viewModel.DpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
 
-        // Permite "Quilio.App.exe arquivo.pdf" e "Abrir com..." do Explorador.
+        // Permite "Quilio.exe arquivo.pdf" e "Abrir com..." do Explorador.
         var path = Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(File.Exists);
         if (path is not null)
             await _viewModel.OpenAsync(path);

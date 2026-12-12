@@ -12,6 +12,7 @@
     <UseWPF>true</UseWPF>
     <!-- O executável se chama Quilio.exe (o projeto e o namespace continuam Quilio.App). -->
     <AssemblyName>Quilio</AssemblyName>
+    <RootNamespace>Quilio.App</RootNamespace>
     <!-- Ícone do executável (Explorer, barra de tarefas, Alt+Tab) -->
     <ApplicationIcon>Assets\Quilio.ico</ApplicationIcon>
   </PropertyGroup>
