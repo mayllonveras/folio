@@ -9,9 +9,9 @@ Quillio, de *quill*). É um app nativo para Windows que emula o Preview do macOS
 Repositório: https://github.com/mayllonveras/folio (pasta local `C:\folio`). O repositório ainda não foi
 renomeado: isso é com o usuário.
 
-Logo: "q" minúsculo serifado verde-petróleo (#0F5257) com o topo da haste em canto de página dobrado; versão
-clara para fundo escuro. O ícone do app é o bloco arredondado verde-petróleo com o "q" claro (legível na barra de
-tarefas clara e na escura). O usuário rejeitou pena literal e Q em pincel. Arquivos em `docs/branding/`.
+Logo (2026-12-12, trocada no mesmo dia): ícone sem letra, a "asa de papel": três folhas em curva (creme com canto
+dobrado, verde-claro e verde-petróleo #0F5257), em fundo transparente com contorno suave. Substituiu o "q" serifado
+com canto dobrado, usado só no PR #76. O usuário rejeitou pena literal e Q em pincel. Arquivos em `docs/branding/`.
 
 Escopo inicial: visualizar PDF, marcar/escrever (anotações), inserir páginas de um
 PDF em outro, inserir páginas em branco, remover páginas.
