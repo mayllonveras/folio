@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.Advanced;
 using PdfSharp.Pdf.IO;
@@ -38,6 +39,20 @@ public sealed record FreeTextAnnotation(
     double FontSize,
     PdfColor Color);
 
+/// <summary>Resposta em uma thread de comentário (<c>/Text</c> com <c>/IRT</c> e <c>/RT /R</c>).</summary>
+public sealed record AnnotationReply(
+    string Id,
+    string Author,
+    string? AuthorId,
+    string Text,
+    DateTimeOffset? CreatedAt);
+
+/// <summary>Reação com emoji vinculada a uma anotação.</summary>
+public sealed record AnnotationReaction(
+    string Emoji,
+    string Author,
+    string? AuthorId);
+
 /// <summary>
 /// Anotação de destaque (<c>/Highlight</c>) descrita em coordenadas visuais da página: pontos com origem no canto
 /// <b>superior</b> esquerdo (y cresce para baixo), já considerando <c>/CropBox</c>, <c>/MediaBox</c> e <c>/Rotate</c>.
@@ -50,7 +65,14 @@ public sealed record HighlightAnnotation(
     double Width,
     double Height,
     string Text,
-    PdfColor Color);
+    PdfColor Color,
+    string? Author = null,
+    string? AuthorId = null,
+    DateTimeOffset? ModifiedAt = null,
+    bool IsResolved = false,
+    string? ResolvedBy = null,
+    IReadOnlyList<AnnotationReply>? Replies = null,
+    IReadOnlyList<AnnotationReaction>? Reactions = null);
 
 /// <summary>
 /// Grava e lê anotações padrão do PDF (destaque e texto livre) para que apareçam e continuem editáveis em outros leitores.
@@ -189,7 +211,7 @@ public static class PdfAnnotations
         return (updated, result);
     }
 
-    /// <summary>Remove a anotação com identificador <paramref name="annotationId"/> da página informada.</summary>
+    /// <summary>Remove a anotação com identificador <paramref name="annotationId"/> e suas respostas/estados vinculados.</summary>
     public static byte[] RemoveAnnotation(ReadOnlyMemory<byte> pdf, int pageIndex, string annotationId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
@@ -198,8 +220,21 @@ public static class PdfAnnotations
         {
             var annots = page.Elements.GetArray("/Annots")
                 ?? throw new InvalidOperationException($"Anotação '{annotationId}' não encontrada na página {pageIndex + 1}.");
-            var (index, _) = FindAnnotationOrThrow(page, annotationId);
-            annots.Elements.RemoveAt(index);
+            var (index, targetDict) = FindAnnotationOrThrow(page, annotationId);
+
+            // Remove também filhos diretos/indiretos vinculados por /IRT (respostas e marcações de status)
+            // para não deixar anotações órfãs no PDF.
+            for (var i = annots.Elements.Count - 1; i >= 0; i--)
+            {
+                if (i == index) continue;
+                var candidate = ResolveDictionary(annots.Elements[i]);
+                if (candidate is not null && ReferencesTarget(candidate, targetDict))
+                    annots.Elements.RemoveAt(i);
+            }
+
+            // Recalcula o índice caso itens anteriores tenham sido removidos.
+            var (updatedIndex, _) = FindAnnotationOrThrow(page, annotationId);
+            annots.Elements.RemoveAt(updatedIndex);
         });
     }
 
@@ -270,7 +305,9 @@ public static class PdfAnnotations
         int pageIndex,
         IReadOnlyList<VisualRect> visualAreas,
         PdfColor? color = null,
-        string? text = null)
+        string? text = null,
+        string? author = null,
+        string? authorId = null)
     {
         ArgumentNullException.ThrowIfNull(visualAreas);
         if (visualAreas.Count == 0)
@@ -285,17 +322,28 @@ public static class PdfAnnotations
 
         IReadOnlyList<VisualRect> finalQuads = normalizedNewAreas;
         var finalText = newText;
+        var effectiveAuthor = string.IsNullOrWhiteSpace(author) ? null : author.Trim();
+        var effectiveAuthorId = string.IsNullOrWhiteSpace(authorId) ? null : authorId.Trim();
+        var preservedReactions = new List<AnnotationReaction>();
+        var now = DateTimeOffset.Now;
 
         var updated = Edit(pdf, pageIndex, (document, page) =>
         {
             var existingHighlights = ReadPageHighlightsWithAnnotIndex(page);
             var absorbed = FindOverlappingHighlights(existingHighlights, normalizedNewAreas);
+            var absorbedDicts = new List<PdfDictionary>();
 
             if (absorbed.Count > 0)
             {
                 var allQuads = new List<VisualRect>(normalizedNewAreas);
                 foreach (var entry in absorbed)
+                {
                     allQuads.AddRange(entry.Annotation.Quads);
+                    if (entry.Annotation.Reactions is { Count: > 0 } existingReactions)
+                        preservedReactions.AddRange(existingReactions);
+                    effectiveAuthor ??= entry.Annotation.Author;
+                    effectiveAuthorId ??= entry.Annotation.AuthorId;
+                }
 
                 finalQuads = MergeLineRects(allQuads);
 
@@ -311,6 +359,11 @@ public static class PdfAnnotations
                 var annots = page.Elements.GetArray("/Annots");
                 if (annots is not null)
                 {
+                    foreach (var entry in absorbed)
+                    {
+                        var dict = ResolveDictionary(annots.Elements[entry.AnnotIndex]);
+                        if (dict is not null) absorbedDicts.Add(dict);
+                    }
                     foreach (var entry in absorbed.OrderByDescending(e => e.AnnotIndex))
                         annots.Elements.RemoveAt(entry.AnnotIndex);
                 }
@@ -327,8 +380,30 @@ public static class PdfAnnotations
                 pdfAreas.Max(a => a.Top));
 
             var contents = string.IsNullOrWhiteSpace(finalText) ? null : finalText;
-            var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents, id);
+            var annotation = NewAnnotation(document, page, "/Highlight", bounds, ink, contents, id, effectiveAuthor, effectiveAuthorId);
             ApplyHighlightQuadsAndAppearance(document, annotation, bounds, pdfAreas, ink);
+
+            if (preservedReactions.Count > 0)
+            {
+                var deduped = DeduplicateReactions(preservedReactions);
+                WriteReactions(annotation, deduped);
+                preservedReactions = deduped;
+            }
+
+            if (absorbedDicts.Count > 0)
+            {
+                var annots = page.Elements.GetArray("/Annots");
+                if (annots is not null)
+                {
+                    for (var i = 0; i < annots.Elements.Count; i++)
+                    {
+                        var child = ResolveDictionary(annots.Elements[i]);
+                        if (child is null) continue;
+                        if (absorbedDicts.Any(d => ReferencesTarget(child, d)))
+                            child.Elements.SetReference("/IRT", annotation);
+                    }
+                }
+            }
         });
 
         var minLeft = finalQuads.Min(a => a.Left);
@@ -343,7 +418,14 @@ public static class PdfAnnotations
             maxRight - minLeft,
             maxBottom - minTop,
             finalText,
-            ink);
+            ink,
+            effectiveAuthor,
+            effectiveAuthorId,
+            now,
+            IsResolved: false,
+            ResolvedBy: null,
+            Replies: Array.Empty<AnnotationReply>(),
+            Reactions: preservedReactions);
         return (updated, created);
     }
 
@@ -553,6 +635,167 @@ public static class PdfAnnotations
         });
     }
 
+    /// <summary>Atualiza o comentário (<c>/Contents</c>) de um destaque (<c>/Highlight</c>) existente.</summary>
+    public static byte[] UpdateHighlightComment(
+        ReadOnlyMemory<byte> pdf,
+        int pageIndex,
+        string annotationId,
+        string comment,
+        string? author = null,
+        string? authorId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
+        ArgumentNullException.ThrowIfNull(comment);
+
+        var trimmed = comment.Trim();
+        return Edit(pdf, pageIndex, (_, page) =>
+        {
+            var (_, annotation) = FindAnnotationOrThrow(page, annotationId);
+            if (string.IsNullOrEmpty(trimmed))
+                annotation.Elements.Remove("/Contents");
+            else
+                annotation.Elements["/Contents"] = new PdfString(trimmed, PdfStringEncoding.Unicode);
+
+            annotation.Elements["/M"] = new PdfString(PdfDate(DateTimeOffset.Now));
+            if (string.IsNullOrWhiteSpace(annotation.Elements.GetString("/T")) && !string.IsNullOrWhiteSpace(author))
+                annotation.Elements["/T"] = new PdfString(author.Trim(), PdfStringEncoding.Unicode);
+            if (string.IsNullOrWhiteSpace(annotation.Elements.GetString(AuthorIdKey)) && !string.IsNullOrWhiteSpace(authorId))
+                annotation.Elements[AuthorIdKey] = new PdfString(authorId.Trim());
+        });
+    }
+
+    /// <summary>
+    /// Acrescenta uma resposta (<c>/Text</c> com <c>/IRT</c> e <c>/RT /R</c>) vinculada a um destaque existente,
+    /// compatível com a exibição em threads de outros leitores como o Acrobat Reader.
+    /// </summary>
+    public static (byte[] Pdf, AnnotationReply Reply) AddHighlightReply(
+        ReadOnlyMemory<byte> pdf,
+        int pageIndex,
+        string parentAnnotationId,
+        string replyText,
+        string author,
+        string? authorId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parentAnnotationId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(replyText);
+        ArgumentException.ThrowIfNullOrWhiteSpace(author);
+
+        var id = Guid.NewGuid().ToString("D");
+        var trimmedText = replyText.Trim();
+        var trimmedAuthor = author.Trim();
+        var trimmedAuthorId = string.IsNullOrWhiteSpace(authorId) ? null : authorId.Trim();
+        var now = DateTimeOffset.Now;
+
+        var updated = Edit(pdf, pageIndex, (document, page) =>
+        {
+            var (_, parent) = FindAnnotationOrThrow(page, parentAnnotationId);
+            var parentRect = ReadHighlightPdfRects(parent).FirstOrDefault();
+            var anchor = parentRect.Width > 0
+                ? new PdfRect(parentRect.Right, parentRect.Top - 18, parentRect.Right + 18, parentRect.Top)
+                : new PdfRect(0, 0, 18, 18);
+
+            var reply = NewAnnotation(
+                document,
+                page,
+                "/Text",
+                anchor,
+                ReadColorEntry(parent) ?? PdfColor.HighlightYellow,
+                trimmedText,
+                id,
+                trimmedAuthor,
+                trimmedAuthorId,
+                now);
+            reply.Elements.SetReference("/IRT", parent);
+            reply.Elements.SetName("/RT", "/R");
+            reply.Elements.SetName("/Name", "/Comment");
+        });
+
+        return (updated, new AnnotationReply(id, trimmedAuthor, trimmedAuthorId, trimmedText, now));
+    }
+
+    /// <summary>
+    /// Grava uma marcação de status (<c>/StateModel /Marked</c>, <c>/State /Marked</c> ou <c>/Unmarked</c>)
+    /// via anotação <c>/Text</c> vinculada por <c>/IRT</c>, padrão usado pelo Acrobat Reader para resolver/reabrir.
+    /// </summary>
+    public static byte[] SetHighlightResolved(
+        ReadOnlyMemory<byte> pdf,
+        int pageIndex,
+        string parentAnnotationId,
+        bool resolved,
+        string author,
+        string? authorId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(parentAnnotationId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(author);
+
+        var trimmedAuthor = author.Trim();
+        var trimmedAuthorId = string.IsNullOrWhiteSpace(authorId) ? null : authorId.Trim();
+        var now = DateTimeOffset.Now;
+
+        return Edit(pdf, pageIndex, (document, page) =>
+        {
+            var (_, parent) = FindAnnotationOrThrow(page, parentAnnotationId);
+            var parentRect = ReadHighlightPdfRects(parent).FirstOrDefault();
+            var anchor = parentRect.Width > 0
+                ? new PdfRect(parentRect.Right, parentRect.Top - 18, parentRect.Right + 18, parentRect.Top)
+                : new PdfRect(0, 0, 18, 18);
+
+            var stateName = resolved ? "/Marked" : "/Unmarked";
+            var statusNote = resolved ? "Marcado como resolvido" : "Reaberto";
+            var statusAnnot = NewAnnotation(
+                document,
+                page,
+                "/Text",
+                anchor,
+                ReadColorEntry(parent) ?? PdfColor.HighlightYellow,
+                statusNote,
+                Guid.NewGuid().ToString("D"),
+                trimmedAuthor,
+                trimmedAuthorId,
+                now);
+            statusAnnot.Elements.SetReference("/IRT", parent);
+            statusAnnot.Elements.SetName("/RT", "/R");
+            statusAnnot.Elements.SetName("/StateModel", "/Marked");
+            statusAnnot.Elements.SetName("/State", stateName);
+            parent.Elements["/M"] = new PdfString(PdfDate(now));
+        });
+    }
+
+    /// <summary>Alterna a reação de emoji de um autor em um destaque (<c>/Highlight</c>).</summary>
+    public static byte[] ToggleHighlightReaction(
+        ReadOnlyMemory<byte> pdf,
+        int pageIndex,
+        string annotationId,
+        string emoji,
+        string author,
+        string? authorId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(annotationId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(emoji);
+        ArgumentException.ThrowIfNullOrWhiteSpace(author);
+
+        var trimmedEmoji = emoji.Trim();
+        var trimmedAuthor = author.Trim();
+        var trimmedAuthorId = string.IsNullOrWhiteSpace(authorId) ? null : authorId.Trim();
+
+        return Edit(pdf, pageIndex, (_, page) =>
+        {
+            var (_, annotation) = FindAnnotationOrThrow(page, annotationId);
+            var reactions = ReadReactions(annotation).ToList();
+            var existingIndex = reactions.FindIndex(r =>
+                string.Equals(r.Emoji, trimmedEmoji, StringComparison.Ordinal)
+                && IsSameAuthor(r.Author, r.AuthorId, trimmedAuthor, trimmedAuthorId));
+
+            if (existingIndex >= 0)
+                reactions.RemoveAt(existingIndex);
+            else
+                reactions.Add(new AnnotationReaction(trimmedEmoji, trimmedAuthor, trimmedAuthorId));
+
+            WriteReactions(annotation, reactions);
+            annotation.Elements["/M"] = new PdfString(PdfDate(DateTimeOffset.Now));
+        });
+    }
+
     private static void ApplyHighlightQuadsAndAppearance(
         PdfDocument document, PdfDictionary annotation, PdfRect bounds, IReadOnlyList<PdfRect> areas, PdfColor ink)
     {
@@ -718,6 +961,51 @@ public static class PdfAnnotations
             return new List<(int AnnotIndex, HighlightAnnotation Annotation)>();
 
         var geom = PageGeometry.From(page);
+        var repliesByParent = new Dictionary<PdfDictionary, List<AnnotationReply>>(ReferenceEqualityComparer.Instance);
+        var statusByParent = new Dictionary<PdfDictionary, (bool IsResolved, string? ResolvedBy)>(ReferenceEqualityComparer.Instance);
+
+        for (var i = 0; i < annots.Elements.Count; i++)
+        {
+            var dict = ResolveDictionary(annots.Elements[i]);
+            if (dict is null) continue;
+            if (!string.Equals(dict.Elements.GetName("/Subtype"), "/Text", StringComparison.Ordinal))
+                continue;
+            if (!dict.Elements.TryGetValue("/IRT", out var irtItem) || irtItem is null || ResolveDictionary(irtItem) is not { } parentDict)
+                continue;
+
+            var childAuthor = dict.Elements.GetString("/T");
+            var stateModel = dict.Elements.GetName("/StateModel");
+            if (!string.IsNullOrEmpty(stateModel))
+            {
+                var state = dict.Elements.GetName("/State");
+                var resolved = string.Equals(state, "/Marked", StringComparison.Ordinal)
+                    || string.Equals(state, "/Completed", StringComparison.Ordinal);
+                statusByParent[parentDict] = (resolved, resolved && !string.IsNullOrWhiteSpace(childAuthor) ? childAuthor : null);
+                continue;
+            }
+
+            var replyText = dict.Elements.GetString("/Contents") ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(replyText))
+                continue;
+
+            var replyNm = dict.Elements.GetString("/NM");
+            var replyId = string.IsNullOrWhiteSpace(replyNm) ? $"{FallbackIdPrefix}{i}" : replyNm;
+            var replyAuthorId = dict.Elements.GetString(AuthorIdKey);
+            var replyDate = TryParsePdfDate(dict.Elements.GetString("/CreationDate"))
+                ?? TryParsePdfDate(dict.Elements.GetString("/M"));
+            if (!repliesByParent.TryGetValue(parentDict, out var list))
+            {
+                list = new List<AnnotationReply>();
+                repliesByParent[parentDict] = list;
+            }
+            list.Add(new AnnotationReply(
+                replyId,
+                string.IsNullOrWhiteSpace(childAuthor) ? "Anônimo" : childAuthor,
+                string.IsNullOrWhiteSpace(replyAuthorId) ? null : replyAuthorId,
+                replyText,
+                replyDate));
+        }
+
         var result = new List<(int AnnotIndex, HighlightAnnotation Annotation)>();
         for (var i = 0; i < annots.Elements.Count; i++)
         {
@@ -750,8 +1038,30 @@ public static class PdfAnnotations
             var id = string.IsNullOrWhiteSpace(nm) ? $"{FallbackIdPrefix}{i}" : nm;
             var text = dict.Elements.GetString("/Contents") ?? "";
             var color = ReadColorEntry(dict) ?? PdfColor.HighlightYellow;
+            var author = dict.Elements.GetString("/T");
+            var authorId = dict.Elements.GetString(AuthorIdKey);
+            var modifiedAt = TryParsePdfDate(dict.Elements.GetString("/M"))
+                ?? TryParsePdfDate(dict.Elements.GetString("/CreationDate"));
+            statusByParent.TryGetValue(dict, out var status);
+            repliesByParent.TryGetValue(dict, out var replies);
+            var reactions = ReadReactions(dict);
+
             var annotation = new HighlightAnnotation(
-                id, quads, minLeft, minTop, maxRight - minLeft, maxBottom - minTop, text, color);
+                id,
+                quads,
+                minLeft,
+                minTop,
+                maxRight - minLeft,
+                maxBottom - minTop,
+                text,
+                color,
+                string.IsNullOrWhiteSpace(author) ? null : author,
+                string.IsNullOrWhiteSpace(authorId) ? null : authorId,
+                modifiedAt,
+                status.IsResolved,
+                status.ResolvedBy,
+                replies is not null ? replies : Array.Empty<AnnotationReply>(),
+                reactions);
             result.Add((i, annotation));
         }
 
@@ -1003,10 +1313,24 @@ public static class PdfAnnotations
         }
     }
 
+    private const string AuthorIdKey = "/QuillioAuthorId";
+    private const string ReactionsKey = "/QuillioReactions";
+
     /// <summary>Cria o dicionário comum às anotações e o acrescenta ao fim de <c>/Annots</c> da página.</summary>
     private static PdfDictionary NewAnnotation(
-        PdfDocument document, PdfPage page, string subtype, PdfRect rect, PdfColor color, string? contents, string? id)
+        PdfDocument document,
+        PdfPage page,
+        string subtype,
+        PdfRect rect,
+        PdfColor color,
+        string? contents,
+        string? id,
+        string? author = null,
+        string? authorId = null,
+        DateTimeOffset? createdAt = null)
     {
+        var when = createdAt ?? DateTimeOffset.Now;
+        var dateString = PdfDate(when);
         var annotation = new PdfDictionary(document);
         annotation.Elements.SetName("/Type", "/Annot");
         annotation.Elements.SetName("/Subtype", subtype);
@@ -1015,7 +1339,12 @@ public static class PdfAnnotations
             new PdfReal(color.R / 255.0), new PdfReal(color.G / 255.0), new PdfReal(color.B / 255.0));
         annotation.Elements.SetInteger("/F", 4); // imprimir junto com a página
         annotation.Elements["/NM"] = new PdfString(id ?? Guid.NewGuid().ToString("D"));
-        annotation.Elements["/M"] = new PdfString(PdfDate(DateTimeOffset.Now));
+        annotation.Elements["/CreationDate"] = new PdfString(dateString);
+        annotation.Elements["/M"] = new PdfString(dateString);
+        if (!string.IsNullOrWhiteSpace(author))
+            annotation.Elements["/T"] = new PdfString(author.Trim(), PdfStringEncoding.Unicode);
+        if (!string.IsNullOrWhiteSpace(authorId))
+            annotation.Elements[AuthorIdKey] = new PdfString(authorId.Trim());
         if (contents is not null)
             annotation.Elements["/Contents"] = new PdfString(contents, PdfStringEncoding.Unicode);
         annotation.Elements.SetReference("/P", page);
@@ -1030,6 +1359,65 @@ public static class PdfAnnotations
         }
         annots.Elements.Add(annotation.Reference!);
         return annotation;
+    }
+
+    private static bool ReferencesTarget(PdfDictionary candidate, PdfDictionary target)
+        => candidate.Elements.TryGetValue("/IRT", out var item)
+            && item is not null
+            && ReferenceEquals(ResolveDictionary(item), target);
+
+    private static bool IsSameAuthor(string authorA, string? authorIdA, string authorB, string? authorIdB)
+    {
+        if (!string.IsNullOrWhiteSpace(authorIdA) && !string.IsNullOrWhiteSpace(authorIdB))
+            return string.Equals(authorIdA, authorIdB, StringComparison.Ordinal);
+
+        return string.Equals(authorA.Trim(), authorB.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IReadOnlyList<AnnotationReaction> ReadReactions(PdfDictionary dict)
+    {
+        var raw = dict.Elements.GetString(ReactionsKey);
+        if (string.IsNullOrWhiteSpace(raw))
+            return Array.Empty<AnnotationReaction>();
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<List<AnnotationReaction>>(raw);
+            return parsed is { Count: > 0 } ? DeduplicateReactions(parsed) : Array.Empty<AnnotationReaction>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<AnnotationReaction>();
+        }
+    }
+
+    private static void WriteReactions(PdfDictionary dict, IReadOnlyList<AnnotationReaction> reactions)
+    {
+        if (reactions.Count == 0)
+        {
+            dict.Elements.Remove(ReactionsKey);
+            return;
+        }
+
+        var json = JsonSerializer.Serialize(reactions);
+        dict.Elements[ReactionsKey] = new PdfString(json, PdfStringEncoding.Unicode);
+    }
+
+    private static List<AnnotationReaction> DeduplicateReactions(IEnumerable<AnnotationReaction> reactions)
+    {
+        var result = new List<AnnotationReaction>();
+        foreach (var r in reactions)
+        {
+            if (string.IsNullOrWhiteSpace(r.Emoji) || string.IsNullOrWhiteSpace(r.Author))
+                continue;
+            if (!result.Any(existing =>
+                string.Equals(existing.Emoji, r.Emoji, StringComparison.Ordinal)
+                && IsSameAuthor(existing.Author, existing.AuthorId, r.Author, r.AuthorId)))
+            {
+                result.Add(r);
+            }
+        }
+        return result;
     }
 
     private static PdfArray ToPdfArray(PdfDocument document, PdfRect rect)
@@ -1071,6 +1459,53 @@ public static class PdfAnnotations
         var sign = offset < TimeSpan.Zero ? '-' : '+';
         offset = offset.Duration();
         return $"D:{when:yyyyMMddHHmmss}{sign}{offset.Hours:00}'{offset.Minutes:00}'";
+    }
+
+    private static DateTimeOffset? TryParsePdfDate(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var s = raw.Trim();
+        if (s.StartsWith("D:", StringComparison.Ordinal))
+            s = s[2..];
+
+        if (s.Length < 14)
+            return null;
+
+        if (!int.TryParse(s[..4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var year)
+            || !int.TryParse(s[4..6], NumberStyles.Integer, CultureInfo.InvariantCulture, out var month)
+            || !int.TryParse(s[6..8], NumberStyles.Integer, CultureInfo.InvariantCulture, out var day)
+            || !int.TryParse(s[8..10], NumberStyles.Integer, CultureInfo.InvariantCulture, out var hour)
+            || !int.TryParse(s[10..12], NumberStyles.Integer, CultureInfo.InvariantCulture, out var minute)
+            || !int.TryParse(s[12..14], NumberStyles.Integer, CultureInfo.InvariantCulture, out var second))
+        {
+            return null;
+        }
+
+        var offset = TimeSpan.Zero;
+        if (s.Length > 14)
+        {
+            var tz = s[14..].Replace("'", string.Empty, StringComparison.Ordinal);
+            if (tz.Length >= 3 && (tz[0] == '+' || tz[0] == '-'))
+            {
+                var sign = tz[0] == '-' ? -1 : 1;
+                if (int.TryParse(tz[1..3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var tzH))
+                {
+                    var tzM = tz.Length >= 5 && int.TryParse(tz[3..5], NumberStyles.Integer, CultureInfo.InvariantCulture, out var m) ? m : 0;
+                    offset = new TimeSpan(sign * tzH, sign * tzM, 0);
+                }
+            }
+        }
+
+        try
+        {
+            return new DateTimeOffset(year, month, day, hour, minute, second, offset);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Métricas e codificação da Helvetica com WinAnsiEncoding (uma das 14 fontes padrão do PDF).</summary>

@@ -661,7 +661,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
             }
         }
-        else if (_viewModel.SelectedTool == AnnotationTool.Highlight)
+        else if (_viewModel.SelectedTool is AnnotationTool.Highlight or AnnotationTool.Comment)
         {
             var pos = e.GetPosition(canvas);
             var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
@@ -745,11 +745,83 @@ public partial class MainWindow : Window
 
     private void AnnotationListItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source && FindVisualParent<Button>(source) is not null)
+        if (e.OriginalSource is DependencyObject source
+            && (FindVisualParent<Button>(source) is not null
+                || FindVisualParent<System.Windows.Controls.Primitives.TextBoxBase>(source) is not null))
             return;
 
         if (sender is FrameworkElement { DataContext: AnnotationListItemViewModel item })
             _viewModel.NavigateToAnnotation(item);
+    }
+
+    private async void ReactionChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement button
+            || button.DataContext is not AnnotationReactionGroupViewModel group
+            || FindVisualParent<ListBoxItem>(button)?.DataContext is not AnnotationListItemViewModel item)
+            return;
+
+        e.Handled = true;
+        await _viewModel.ToggleHighlightReactionAsync(item, group.Emoji);
+    }
+
+    private async void QuickEmoji_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement button
+            || button.DataContext is not string emoji
+            || FindVisualParent<ListBoxItem>(button)?.DataContext is not AnnotationListItemViewModel item)
+            return;
+
+        e.Handled = true;
+        await _viewModel.ToggleHighlightReactionAsync(item, emoji);
+    }
+
+    private async void CommentDraftBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: AnnotationListItemViewModel item })
+            return;
+
+        if (e.Key == Key.Enter && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            e.Handled = true;
+            await _viewModel.SaveHighlightCommentAsync(item);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            _viewModel.CancelEditHighlightComment(item);
+        }
+    }
+
+    private async void ReplyDraftBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: AnnotationListItemViewModel item })
+            return;
+
+        if (e.Key == Key.Enter && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            e.Handled = true;
+            await _viewModel.SaveHighlightReplyAsync(item);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            _viewModel.CancelReplyHighlight(item);
+        }
+    }
+
+    private void AuthorNameBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            _viewModel.SaveAuthorName();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            _viewModel.CancelEditAuthorName();
+        }
     }
 
     private static T? FindVisualParent<T>(DependencyObject child) where T : DependencyObject

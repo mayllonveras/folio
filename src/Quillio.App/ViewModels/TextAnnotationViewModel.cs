@@ -10,6 +10,7 @@ public enum AnnotationTool
     Select,
     Text,
     Highlight,
+    Comment,
 }
 
 /// <summary>Opção de cor exibida na barra de anotação.</summary>
@@ -290,6 +291,13 @@ public sealed class HighlightAnnotationViewModel : ObservableObject
         Height = model.Height;
         Text = model.Text;
         Color = model.Color;
+        Author = model.Author;
+        AuthorId = model.AuthorId;
+        ModifiedAt = model.ModifiedAt;
+        IsResolved = model.IsResolved;
+        ResolvedBy = model.ResolvedBy;
+        Replies = model.Replies ?? Array.Empty<AnnotationReply>();
+        Reactions = model.Reactions ?? Array.Empty<AnnotationReaction>();
         _zoom = zoom;
         Quads = model.Quads.Select(q => new HighlightQuadViewModel(q, model.Color, zoom)).ToArray();
     }
@@ -301,6 +309,13 @@ public sealed class HighlightAnnotationViewModel : ObservableObject
     public double Top { get; }
     public double Width { get; }
     public double Height { get; }
+    public string? Author { get; }
+    public string? AuthorId { get; }
+    public DateTimeOffset? ModifiedAt { get; }
+    public bool IsResolved { get; }
+    public string? ResolvedBy { get; }
+    public IReadOnlyList<AnnotationReply> Replies { get; }
+    public IReadOnlyList<AnnotationReaction> Reactions { get; }
     public IReadOnlyList<HighlightQuadViewModel> Quads { get; }
 
     public int PageIndex
@@ -332,24 +347,87 @@ public sealed class HighlightAnnotationViewModel : ObservableObject
     }
 }
 
-/// <summary>Item listado na barra lateral direita de marcações (destaques e textos) para navegação rápida.</summary>
+/// <summary>Resposta exibida dentro do cartão de comentário na barra lateral.</summary>
+public sealed class AnnotationReplyViewModel
+{
+    public AnnotationReplyViewModel(string id, string author, string text, DateTimeOffset? createdAt)
+    {
+        Id = id;
+        Author = author;
+        Text = text;
+        TimestampLabel = createdAt?.ToLocalTime().ToString("dd/MM HH:mm") ?? string.Empty;
+    }
+
+    public string Id { get; }
+    public string Author { get; }
+    public string Text { get; }
+    public string TimestampLabel { get; }
+}
+
+/// <summary>Agrupamento de reações por emoji em um comentário (ex.: "👍 2").</summary>
+public sealed class AnnotationReactionGroupViewModel
+{
+    public AnnotationReactionGroupViewModel(string emoji, int count, bool isMine, string tooltip)
+    {
+        Emoji = emoji;
+        Count = count;
+        IsMine = isMine;
+        Tooltip = tooltip;
+    }
+
+    public string Emoji { get; }
+    public int Count { get; }
+    public bool IsMine { get; }
+    public string Tooltip { get; }
+    public string Label => $"{Emoji} {Count}";
+}
+
+/// <summary>Item listado na barra lateral direita de marcações (destaques, comentários e textos).</summary>
 public sealed class AnnotationListItemViewModel : ObservableObject
 {
+    public static IReadOnlyList<string> QuickEmojis { get; } = new[] { "👍", "❤️", "🎉", "👀", "✅" };
+
     private bool _isSelected;
+    private bool _isEditingComment;
+    private string _draftCommentText = string.Empty;
+    private bool _isReplying;
+    private string _draftReplyText = string.Empty;
+    private bool _isReactionPickerOpen;
 
     public AnnotationListItemViewModel(
-        string id, int pageIndex, double top, bool isHighlight, string text, PdfColor color)
+        string id,
+        int pageIndex,
+        double top,
+        bool isHighlight,
+        string text,
+        PdfColor color,
+        string? author = null,
+        DateTimeOffset? modifiedAt = null,
+        bool isResolved = false,
+        string? resolvedBy = null,
+        IReadOnlyList<AnnotationReplyViewModel>? replies = null,
+        IReadOnlyList<AnnotationReactionGroupViewModel>? reactions = null)
     {
         Id = id;
         PageIndex = pageIndex;
         Top = top;
         IsHighlight = isHighlight;
+        RawText = text;
         Color = color;
         ColorBrush = AnnotationColorOption.FreezeBrush(color);
+        Author = string.IsNullOrWhiteSpace(author) ? string.Empty : author.Trim();
+        ModifiedLabel = modifiedAt?.ToLocalTime().ToString("dd/MM HH:mm") ?? string.Empty;
+        IsResolved = isResolved;
+        ResolvedBy = string.IsNullOrWhiteSpace(resolvedBy) ? string.Empty : resolvedBy.Trim();
+        Replies = replies ?? Array.Empty<AnnotationReplyViewModel>();
+        Reactions = reactions ?? Array.Empty<AnnotationReactionGroupViewModel>();
+
         var trimmed = text.Trim();
+        HasCommentText = !string.IsNullOrEmpty(trimmed);
         PreviewText = string.IsNullOrEmpty(trimmed)
             ? (isHighlight ? $"Destaque na página {pageIndex + 1}" : "(Texto vazio)")
             : trimmed;
+        _draftCommentText = trimmed;
     }
 
     public string Id { get; }
@@ -357,15 +435,62 @@ public sealed class AnnotationListItemViewModel : ObservableObject
     public int PageNumber => PageIndex + 1;
     public double Top { get; }
     public bool IsHighlight { get; }
-    public string TypeLabel => IsHighlight ? "Destaque" : "Texto";
+    public string RawText { get; }
+    public bool HasCommentText { get; }
+    public string TypeLabel => IsHighlight ? (HasCommentText || Replies.Count > 0 ? "Comentário" : "Destaque") : "Texto";
     public string HeaderLabel => $"Pág. {PageNumber} · {TypeLabel}";
     public string PreviewText { get; }
     public PdfColor Color { get; }
     public SolidColorBrush ColorBrush { get; }
 
+    public string Author { get; }
+    public bool HasAuthor => !string.IsNullOrEmpty(Author);
+    public string ModifiedLabel { get; }
+    public bool HasModifiedLabel => !string.IsNullOrEmpty(ModifiedLabel);
+
+    public bool IsResolved { get; }
+    public string ResolvedBy { get; }
+    public string ResolvedLabel => string.IsNullOrEmpty(ResolvedBy) ? "Resolvido" : $"Resolvido por {ResolvedBy}";
+    public string ResolveButtonLabel => IsResolved ? "Reabrir" : "Resolver";
+
+    public IReadOnlyList<AnnotationReplyViewModel> Replies { get; }
+    public bool HasReplies => Replies.Count > 0;
+    public IReadOnlyList<AnnotationReactionGroupViewModel> Reactions { get; }
+    public bool HasReactions => Reactions.Count > 0;
+
     public bool IsSelected
     {
         get => _isSelected;
         internal set => Set(ref _isSelected, value);
+    }
+
+    public bool IsEditingComment
+    {
+        get => _isEditingComment;
+        set => Set(ref _isEditingComment, value);
+    }
+
+    public string DraftCommentText
+    {
+        get => _draftCommentText;
+        set => Set(ref _draftCommentText, value);
+    }
+
+    public bool IsReplying
+    {
+        get => _isReplying;
+        set => Set(ref _isReplying, value);
+    }
+
+    public string DraftReplyText
+    {
+        get => _draftReplyText;
+        set => Set(ref _draftReplyText, value);
+    }
+
+    public bool IsReactionPickerOpen
+    {
+        get => _isReactionPickerOpen;
+        set => Set(ref _isReactionPickerOpen, value);
     }
 }

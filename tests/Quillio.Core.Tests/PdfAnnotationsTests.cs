@@ -566,4 +566,84 @@ public sealed class PdfAnnotationsTests
             pdf3, 0, new[] { new VisualRect(40, 90, 180, 106) }, PdfColor.HighlightYellow, "outra linha");
         Assert.Equal(2, PdfAnnotations.GetHighlightAnnotations(pdf4, 0).Count);
     }
+
+    [Fact]
+    public void HighlightComment_Reply_Resolve_And_Reactions_RoundTrip_InPdfStandardKeys()
+    {
+        var basePdf = BlankPdf(pages: 1);
+
+        var (pdf1, created) = PdfAnnotations.AddHighlightVisual(
+            basePdf,
+            0,
+            new[] { new VisualRect(40, 60, 200, 76) },
+            PdfColor.HighlightYellow,
+            text: string.Empty,
+            author: "Mayllon",
+            authorId: "user-1");
+
+        var pdf2 = PdfAnnotations.UpdateHighlightComment(
+            pdf1, 0, created.Id, "Revisar esse parágrafo.", "Mayllon", "user-1");
+
+        var (pdf3, reply) = PdfAnnotations.AddHighlightReply(
+            pdf2, 0, created.Id, "Concordo, vou ajustar.", "Maria", "user-2");
+
+        var pdf4 = PdfAnnotations.SetHighlightResolved(
+            pdf3, 0, created.Id, resolved: true, "Maria", "user-2");
+
+        // Dois usuários com o mesmo nome mas AuthorId diferente reagem com o mesmo emoji.
+        var pdf5 = PdfAnnotations.ToggleHighlightReaction(pdf4, 0, created.Id, "👍", "Lucas", "user-3");
+        var pdf6 = PdfAnnotations.ToggleHighlightReaction(pdf5, 0, created.Id, "👍", "Lucas", "user-4");
+        var pdf7 = PdfAnnotations.ToggleHighlightReaction(pdf6, 0, created.Id, "❤️", "Maria", "user-2");
+        // Alterna para remover apenas a reação do user-3.
+        var pdf8 = PdfAnnotations.ToggleHighlightReaction(pdf7, 0, created.Id, "👍", "Lucas", "user-3");
+
+        var loaded = Assert.Single(PdfAnnotations.GetHighlightAnnotations(pdf8, 0));
+        Assert.Equal("Revisar esse parágrafo.", loaded.Text);
+        Assert.Equal("Mayllon", loaded.Author);
+        Assert.Equal("user-1", loaded.AuthorId);
+        Assert.True(loaded.IsResolved);
+        Assert.Equal("Maria", loaded.ResolvedBy);
+
+        var loadedReply = Assert.Single(loaded.Replies!);
+        Assert.Equal(reply.Id, loadedReply.Id);
+        Assert.Equal("Maria", loadedReply.Author);
+        Assert.Equal("user-2", loadedReply.AuthorId);
+        Assert.Equal("Concordo, vou ajustar.", loadedReply.Text);
+
+        Assert.Equal(2, loaded.Reactions!.Count);
+        Assert.Contains(loaded.Reactions, r => r.Emoji == "👍" && r.AuthorId == "user-4");
+        Assert.Contains(loaded.Reactions, r => r.Emoji == "❤️" && r.AuthorId == "user-2");
+
+        // Verifica chaves padrão ISO 32000 para compatibilidade com Acrobat Reader.
+        using var doc = PdfReader.Open(new MemoryStream(pdf8), PdfDocumentOpenMode.Import);
+        var annots = doc.Pages[0].Elements.GetArray("/Annots");
+        Assert.NotNull(annots);
+        Assert.Equal(3, annots!.Elements.Count); // 1 Highlight + 1 Reply (/Text) + 1 Status (/Text)
+
+        var replyDict = ((PdfReference)annots.Elements[1]).Value as PdfDictionary;
+        Assert.NotNull(replyDict);
+        Assert.Equal("/Text", replyDict!.Elements.GetName("/Subtype"));
+        Assert.Equal("/R", replyDict.Elements.GetName("/RT"));
+        Assert.True(replyDict.Elements.ContainsKey("/IRT"));
+        Assert.Equal("Maria", replyDict.Elements.GetString("/T"));
+
+        var statusDict = ((PdfReference)annots.Elements[2]).Value as PdfDictionary;
+        Assert.NotNull(statusDict);
+        Assert.Equal("/Marked", statusDict!.Elements.GetName("/StateModel"));
+        Assert.Equal("/Marked", statusDict.Elements.GetName("/State"));
+        Assert.True(statusDict.Elements.ContainsKey("/IRT"));
+
+        // Reabrir o comentário volta IsResolved para false.
+        var pdf9 = PdfAnnotations.SetHighlightResolved(
+            pdf8, 0, created.Id, resolved: false, "Mayllon", "user-1");
+        var reopened = Assert.Single(PdfAnnotations.GetHighlightAnnotations(pdf9, 0));
+        Assert.False(reopened.IsResolved);
+        Assert.Null(reopened.ResolvedBy);
+
+        // Excluir o destaque remove também as anotações filhas (/IRT) sem deixar órfãos.
+        var pdf10 = PdfAnnotations.RemoveAnnotation(pdf9, 0, created.Id);
+        using var docAfterDelete = PdfReader.Open(new MemoryStream(pdf10), PdfDocumentOpenMode.Import);
+        var annotsAfterDelete = docAfterDelete.Pages[0].Elements.GetArray("/Annots");
+        Assert.True(annotsAfterDelete is null || annotsAfterDelete.Elements.Count == 0);
+    }
 }
