@@ -464,12 +464,15 @@ public sealed class EditableDocument : IDisposable
         IReadOnlyList<VisualRect> visualAreas,
         PdfColor? color = null,
         string? text = null,
+        string? author = null,
+        string? authorId = null,
         CancellationToken cancellationToken = default)
     {
         HighlightAnnotation? created = null;
         var change = await ApplyAsync((bytes, oldPageCount) =>
         {
-            var (updated, annotation) = PdfAnnotations.AddHighlightVisual(bytes, pageIndex, visualAreas, color, text);
+            var (updated, annotation) = PdfAnnotations.AddHighlightVisual(
+                bytes, pageIndex, visualAreas, color, text, author, authorId);
             created = annotation;
             return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
         }, markUnsaved: true, cancellationToken);
@@ -486,6 +489,71 @@ public sealed class EditableDocument : IDisposable
         => ApplyAsync((bytes, oldPageCount) =>
         {
             var updated = PdfAnnotations.UpdateHighlightColor(bytes, pageIndex, annotationId, color);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+    /// <summary>Atualiza o comentário (<c>/Contents</c>) de um destaque (<c>/Highlight</c>) existente.</summary>
+    public Task<DocumentChange> UpdateHighlightCommentAsync(
+        int pageIndex,
+        string annotationId,
+        string comment,
+        string? author = null,
+        string? authorId = null,
+        CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfAnnotations.UpdateHighlightComment(bytes, pageIndex, annotationId, comment, author, authorId);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+    /// <summary>Acrescenta uma resposta em thread a um destaque existente.</summary>
+    public async Task<(DocumentChange Change, AnnotationReply Reply)> AddHighlightReplyAsync(
+        int pageIndex,
+        string parentAnnotationId,
+        string replyText,
+        string author,
+        string? authorId = null,
+        CancellationToken cancellationToken = default)
+    {
+        AnnotationReply? created = null;
+        var change = await ApplyAsync((bytes, oldPageCount) =>
+        {
+            var (updated, reply) = PdfAnnotations.AddHighlightReply(
+                bytes, pageIndex, parentAnnotationId, replyText, author, authorId);
+            created = reply;
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+        return (change, created!);
+    }
+
+    /// <summary>Marca um destaque como resolvido ou reaberto no padrão PDF (<c>/StateModel /Marked</c>).</summary>
+    public Task<DocumentChange> SetHighlightResolvedAsync(
+        int pageIndex,
+        string parentAnnotationId,
+        bool resolved,
+        string author,
+        string? authorId = null,
+        CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfAnnotations.SetHighlightResolved(
+                bytes, pageIndex, parentAnnotationId, resolved, author, authorId);
+            return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
+        }, markUnsaved: true, cancellationToken);
+
+    /// <summary>Alterna a reação de emoji do usuário em um destaque.</summary>
+    public Task<DocumentChange> ToggleHighlightReactionAsync(
+        int pageIndex,
+        string annotationId,
+        string emoji,
+        string author,
+        string? authorId = null,
+        CancellationToken cancellationToken = default)
+        => ApplyAsync((bytes, oldPageCount) =>
+        {
+            var updated = PdfAnnotations.ToggleHighlightReaction(
+                bytes, pageIndex, annotationId, emoji, author, authorId);
             return (updated, DocumentChange.ForModifiedPages(oldPageCount, new[] { pageIndex }));
         }, markUnsaved: true, cancellationToken);
 

@@ -65,15 +65,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private double _annotationFontSize = 14;
     private bool _syncingStyleFromSelection;
     private readonly RecentFilesStore _recentFiles;
+    private readonly UserProfileStore _userProfileStore;
+    private UserProfile _userProfile;
+    private bool _isEditingAuthorName;
+    private string _draftAuthorName = string.Empty;
     private readonly ObservableCollection<RecentFileViewModel> _recentFilesList = new();
     private CancellationTokenSource? _recentThumbnailsCts;
 
     /// <summary>Resolução mínima (DPI) usada ao copiar uma área da página como imagem.</summary>
     public const double AreaCopyMinDpi = 300.0;
 
-    public MainViewModel(RecentFilesStore? recentFiles = null)
+    public MainViewModel(RecentFilesStore? recentFiles = null, UserProfileStore? userProfileStore = null)
     {
         _recentFiles = recentFiles ?? new RecentFilesStore();
+        _userProfileStore = userProfileStore ?? new UserProfileStore();
+        _userProfile = _userProfileStore.Load();
+        _draftAuthorName = _userProfile.DisplayName;
 
         AvailableColors = new[]
         {
@@ -115,6 +122,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
         HighlightToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Highlight, () => IsAnnotationBarShown);
+        CommentToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Comment, () => IsAnnotationBarShown);
         EditSelectedAnnotationCommand = new RelayCommand(
             () => { if (SelectedAnnotation is not null) BeginEditAnnotation(SelectedAnnotation); },
             () => HasSelectedAnnotation && !_isBusy);
@@ -127,6 +135,33 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DeleteAnnotationItemCommand = new RelayCommand<AnnotationListItemViewModel>(
             item => { if (item is not null) _ = DeleteAnnotationItemAsync(item); },
             item => item is not null && HasDocument && !_isBusy);
+        BeginEditHighlightCommentCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) BeginEditHighlightComment(item); },
+            item => item is not null && item.IsHighlight && HasDocument && !_isBusy);
+        SaveHighlightCommentCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) _ = SaveHighlightCommentAsync(item); },
+            item => item is not null && item.IsHighlight && HasDocument && !_isBusy);
+        CancelEditHighlightCommentCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) CancelEditHighlightComment(item); },
+            item => item is not null);
+        BeginReplyHighlightCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) BeginReplyHighlight(item); },
+            item => item is not null && item.IsHighlight && HasDocument && !_isBusy);
+        SaveHighlightReplyCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) _ = SaveHighlightReplyAsync(item); },
+            item => item is not null && item.IsHighlight && HasDocument && !_isBusy);
+        CancelReplyHighlightCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) CancelReplyHighlight(item); },
+            item => item is not null);
+        ToggleHighlightResolvedCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) _ = ToggleHighlightResolvedAsync(item); },
+            item => item is not null && item.IsHighlight && HasDocument && !_isBusy);
+        ToggleReactionPickerCommand = new RelayCommand<AnnotationListItemViewModel>(
+            item => { if (item is not null) item.IsReactionPickerOpen = !item.IsReactionPickerOpen; },
+            item => item is not null && item.IsHighlight && HasDocument && !_isBusy);
+        BeginEditAuthorNameCommand = new RelayCommand(BeginEditAuthorName);
+        SaveAuthorNameCommand = new RelayCommand(SaveAuthorName);
+        CancelEditAuthorNameCommand = new RelayCommand(CancelEditAuthorName);
         InsertBlankPageCommand = new RelayCommand(
             () => _ = InsertBlankPageAsync(before: false),
             () => HasDocument && !_isBusy);
@@ -184,10 +219,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand SelectToolCommand { get; }
     public ICommand TextToolCommand { get; }
     public ICommand HighlightToolCommand { get; }
+    public ICommand CommentToolCommand { get; }
     public ICommand EditSelectedAnnotationCommand { get; }
     public ICommand DeleteSelectedAnnotationCommand { get; }
     public ICommand NavigateToAnnotationCommand { get; }
     public ICommand DeleteAnnotationItemCommand { get; }
+    public ICommand BeginEditHighlightCommentCommand { get; }
+    public ICommand SaveHighlightCommentCommand { get; }
+    public ICommand CancelEditHighlightCommentCommand { get; }
+    public ICommand BeginReplyHighlightCommand { get; }
+    public ICommand SaveHighlightReplyCommand { get; }
+    public ICommand CancelReplyHighlightCommand { get; }
+    public ICommand ToggleHighlightResolvedCommand { get; }
+    public ICommand ToggleReactionPickerCommand { get; }
+    public ICommand BeginEditAuthorNameCommand { get; }
+    public ICommand SaveAuthorNameCommand { get; }
+    public ICommand CancelEditAuthorNameCommand { get; }
     public ICommand InsertBlankPageCommand { get; }
     public ICommand InsertBlankPageBeforeCommand { get; }
     public ICommand InsertPagesFromFileCommand { get; }
@@ -359,7 +406,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (!Set(ref _selectedTool, value)) return;
-            if (value == AnnotationTool.Highlight && _annotationColor == PdfColor.Black && _activeTab?.SelectedHighlight is null)
+            if (value is AnnotationTool.Highlight or AnnotationTool.Comment && _annotationColor == PdfColor.Black && _activeTab?.SelectedHighlight is null)
                 AnnotationColor = PdfColor.HighlightYellow;
             else if (value == AnnotationTool.Text && _annotationColor == PdfColor.HighlightYellow && _activeTab?.SelectedAnnotation is null)
                 AnnotationColor = PdfColor.Black;
@@ -367,6 +414,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Raise(nameof(IsSelectTool));
             Raise(nameof(IsTextTool));
             Raise(nameof(IsHighlightTool));
+            Raise(nameof(IsCommentTool));
             Raise(nameof(PageOverlayCursor));
             Raise(nameof(AnnotationHint));
         }
@@ -390,7 +438,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { if (value) SelectedTool = AnnotationTool.Highlight; }
     }
 
-    public Cursor PageOverlayCursor => _isAnnotationMode && _selectedTool is AnnotationTool.Text or AnnotationTool.Highlight
+    public bool IsCommentTool
+    {
+        get => _selectedTool == AnnotationTool.Comment;
+        set { if (value) SelectedTool = AnnotationTool.Comment; }
+    }
+
+    public string CurrentAuthorName => _userProfile.DisplayName;
+
+    public bool IsEditingAuthorName
+    {
+        get => _isEditingAuthorName;
+        set => Set(ref _isEditingAuthorName, value);
+    }
+
+    public string DraftAuthorName
+    {
+        get => _draftAuthorName;
+        set => Set(ref _draftAuthorName, value);
+    }
+
+    public Cursor PageOverlayCursor => _isAnnotationMode && _selectedTool is AnnotationTool.Text or AnnotationTool.Highlight or AnnotationTool.Comment
         ? Cursors.IBeam
         : Cursors.Arrow;
 
@@ -448,6 +516,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 AnnotationTool.Text => "Clique na página para escrever · Clique num texto para selecionar",
                 AnnotationTool.Highlight => "Arraste sobre o texto para destacar com marca-texto",
+                AnnotationTool.Comment => "Arraste sobre um trecho para destacar e escrever um comentário",
                 _ => "Clique numa marcação para selecionar, mover ou excluir",
             };
         }
@@ -1299,7 +1368,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         tab.Pages[pageIndex].ClearHighlightPreview();
     }
 
-    /// <summary>Grava o destaque no PDF ao soltar o mouse após arrastar com o marca-texto.</summary>
+    /// <summary>Grava o destaque (ou comentário em trecho) no PDF ao soltar o mouse após arrastar.</summary>
     public async Task<bool> CommitHighlightDragAsync(int pageIndex, double startX, double startY, double endX, double endY)
     {
         if (_activeTab is not { } tab || _isBusy || pageIndex < 0 || pageIndex >= tab.Pages.Count)
@@ -1311,12 +1380,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (rects.Count == 0)
             return false;
 
+        var isCommentTool = _selectedTool == AnnotationTool.Comment;
+        var initialContents = isCommentTool ? string.Empty : text;
+
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
         try
         {
-            var (_, created) = await tab.Document.AddHighlightAsync(pageIndex, rects, _annotationColor, text);
+            var (_, created) = await tab.Document.AddHighlightAsync(
+                pageIndex,
+                rects,
+                _annotationColor,
+                initialContents,
+                _userProfile.DisplayName,
+                _userProfile.AuthorId);
             RefreshPageAnnotations(tab, pageIndex, selectId: created.Id);
+
+            if (isCommentTool)
+            {
+                IsAnnotationsSidebarOpen = true;
+                var listItem = tab.DocumentAnnotations.FirstOrDefault(item => item.Id == created.Id);
+                if (listItem is not null)
+                    BeginEditHighlightComment(listItem);
+            }
             return true;
         }
         catch (Exception ex)
@@ -1759,7 +1845,25 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             var page = tab.Pages[i];
             var pageItems = new List<AnnotationListItemViewModel>(page.Annotations.Count + page.Highlights.Count);
             foreach (var h in page.Highlights)
-                pageItems.Add(new AnnotationListItemViewModel(h.Id, i, h.Top, isHighlight: true, h.Text, h.Color));
+            {
+                var replies = h.Replies
+                    .Select(r => new AnnotationReplyViewModel(r.Id, r.Author, r.Text, r.CreatedAt))
+                    .ToArray();
+                var reactionGroups = GroupReactions(h.Reactions);
+                pageItems.Add(new AnnotationListItemViewModel(
+                    h.Id,
+                    i,
+                    h.Top,
+                    isHighlight: true,
+                    h.Text,
+                    h.Color,
+                    h.Author,
+                    h.ModifiedAt,
+                    h.IsResolved,
+                    h.ResolvedBy,
+                    replies,
+                    reactionGroups));
+            }
             foreach (var a in page.Annotations)
                 pageItems.Add(new AnnotationListItemViewModel(a.Id, i, a.Top, isHighlight: false, a.Text, a.Color));
             pageItems.Sort((x, y) => x.Top.CompareTo(y.Top));
@@ -1778,6 +1882,222 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Raise(nameof(HasDocumentAnnotations));
             Raise(nameof(AnnotationsSummary));
         }
+    }
+
+    private IReadOnlyList<AnnotationReactionGroupViewModel> GroupReactions(IReadOnlyList<AnnotationReaction> reactions)
+    {
+        if (reactions.Count == 0)
+            return Array.Empty<AnnotationReactionGroupViewModel>();
+
+        return reactions
+            .GroupBy(r => r.Emoji, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var isMine = g.Any(r => IsCurrentUser(r.Author, r.AuthorId));
+                var names = g.Select(r => r.Author).Distinct(StringComparer.OrdinalIgnoreCase);
+                var tooltip = string.Join(", ", names);
+                return new AnnotationReactionGroupViewModel(g.Key, g.Count(), isMine, tooltip);
+            })
+            .ToArray();
+    }
+
+    private bool IsCurrentUser(string author, string? authorId)
+    {
+        if (!string.IsNullOrWhiteSpace(authorId))
+            return string.Equals(authorId, _userProfile.AuthorId, StringComparison.Ordinal);
+
+        return string.Equals(author.Trim(), _userProfile.DisplayName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public void BeginEditHighlightComment(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (!item.IsHighlight) return;
+
+        item.DraftCommentText = item.RawText.Trim();
+        item.IsEditingComment = true;
+    }
+
+    public void CancelEditHighlightComment(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        item.DraftCommentText = item.RawText.Trim();
+        item.IsEditingComment = false;
+    }
+
+    public async Task<bool> SaveHighlightCommentAsync(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (_activeTab is not { } tab || _isBusy || !item.IsHighlight)
+            return false;
+
+        var comment = item.DraftCommentText?.Trim() ?? string.Empty;
+        item.IsEditingComment = false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await tab.Document.UpdateHighlightCommentAsync(
+                item.PageIndex,
+                item.Id,
+                comment,
+                _userProfile.DisplayName,
+                _userProfile.AuthorId);
+            RefreshPageAnnotations(tab, item.PageIndex, selectId: item.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public void BeginReplyHighlight(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (!item.IsHighlight) return;
+
+        item.DraftReplyText = string.Empty;
+        item.IsReplying = true;
+    }
+
+    public void CancelReplyHighlight(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        item.DraftReplyText = string.Empty;
+        item.IsReplying = false;
+    }
+
+    public async Task<bool> SaveHighlightReplyAsync(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (_activeTab is not { } tab || _isBusy || !item.IsHighlight)
+            return false;
+
+        var replyText = item.DraftReplyText?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(replyText))
+        {
+            item.IsReplying = false;
+            return false;
+        }
+
+        item.IsReplying = false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await tab.Document.AddHighlightReplyAsync(
+                item.PageIndex,
+                item.Id,
+                replyText,
+                _userProfile.DisplayName,
+                _userProfile.AuthorId);
+            RefreshPageAnnotations(tab, item.PageIndex, selectId: item.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public async Task<bool> ToggleHighlightResolvedAsync(AnnotationListItemViewModel item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (_activeTab is not { } tab || _isBusy || !item.IsHighlight)
+            return false;
+
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await tab.Document.SetHighlightResolvedAsync(
+                item.PageIndex,
+                item.Id,
+                !item.IsResolved,
+                _userProfile.DisplayName,
+                _userProfile.AuthorId);
+            RefreshPageAnnotations(tab, item.PageIndex, selectId: item.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public async Task<bool> ToggleHighlightReactionAsync(AnnotationListItemViewModel item, string emoji)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (_activeTab is not { } tab || _isBusy || !item.IsHighlight || string.IsNullOrWhiteSpace(emoji))
+            return false;
+
+        item.IsReactionPickerOpen = false;
+        _isBusy = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            await tab.Document.ToggleHighlightReactionAsync(
+                item.PageIndex,
+                item.Id,
+                emoji,
+                _userProfile.DisplayName,
+                _userProfile.AuthorId);
+            RefreshPageAnnotations(tab, item.PageIndex, selectId: item.Id);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ReportAnnotationError(ex);
+            return false;
+        }
+        finally
+        {
+            _isBusy = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public void BeginEditAuthorName()
+    {
+        DraftAuthorName = _userProfile.DisplayName;
+        IsEditingAuthorName = true;
+    }
+
+    public void CancelEditAuthorName()
+    {
+        DraftAuthorName = _userProfile.DisplayName;
+        IsEditingAuthorName = false;
+    }
+
+    public void SaveAuthorName()
+    {
+        _userProfile = _userProfileStore.SaveDisplayName(_draftAuthorName);
+        DraftAuthorName = _userProfile.DisplayName;
+        IsEditingAuthorName = false;
+        Raise(nameof(CurrentAuthorName));
+
+        if (_activeTab is { } tab)
+            RebuildDocumentAnnotationsList(tab);
     }
 
     private static void SyncSidebarSelection(DocumentTabViewModel tab)
