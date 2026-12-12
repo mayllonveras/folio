@@ -10,7 +10,7 @@ Repositório: https://github.com/mayllonveras/folio (pasta local `C:\folio`). O 
 renomeado: isso é com o usuário.
 
 Logo (2026-12-12, trocada no mesmo dia): ícone sem letra, a "asa de papel": três folhas em curva (creme com canto
-dobrado, verde-claro e verde-petróleo #0F5257), em fundo transparente com contorno suave. Substituiu o "q" serifado
+dobrado, verde-claro e verde-petróleo #0F5257), em fundo transparente; a folha creme tem borda grossa verde-petróleo (pedido do usuário). Substituiu o "q" serifado
 com canto dobrado, usado só no PR #76. O usuário rejeitou pena literal e Q em pincel. Arquivos em `docs/branding/`.
 
 Escopo inicial: visualizar PDF, marcar/escrever (anotações), inserir páginas de um
