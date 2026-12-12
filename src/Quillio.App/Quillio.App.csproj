@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Quillio.Core\Quillio.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <!-- O executável se chama Quillio.exe (o projeto e o namespace continuam Quillio.App). -->
+    <AssemblyName>Quillio</AssemblyName>
+    <RootNamespace>Quillio.App</RootNamespace>
+    <!-- Ícone do executável (Explorer, barra de tarefas, Alt+Tab) -->
+    <ApplicationIcon>Assets\Quillio.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Logo embutida para a janela e a tela inicial -->
+    <Resource Include="Assets\Quillio.ico" />
+    <Resource Include="Assets\Quillio.png" />
+  </ItemGroup>
+
+</Project>

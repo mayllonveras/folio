@@ -1,12 +1,12 @@
 name: Sugerir uma funcionalidade
-description: Uma ideia para o Folio fazer algo novo ou melhor.
+description: Uma ideia para o Quillio fazer algo novo ou melhor.
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
         Antes, veja se a ideia já está no [roteiro (#37)](https://github.com/mayllonveras/folio/issues/37) ou em outra issue.
-        O Folio se mede pelo que o Pré-visualização (Preview) do macOS faz com PDF.
+        O Quillio se mede pelo que o Pré-visualização (Preview) do macOS faz com PDF.
   - type: textarea
     id: problema
     attributes:

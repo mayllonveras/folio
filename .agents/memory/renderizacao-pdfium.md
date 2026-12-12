@@ -1,10 +1,10 @@
 ---
 name: renderizacao-pdfium
-description: Por que o Folio chama o PDFium direto (PdfiumNative) e não usa o leitor do Docnet; regras de thread e buffer
+description: Por que o Quillio chama o PDFium direto (PdfiumNative) e não usa o leitor do Docnet; regras de thread e buffer
 type: project
 ---
 
-O `PdfRenderer` do Folio chama o PDFium diretamente por `DllImport` (`PdfiumNative.cs`) numa thread
+O `PdfRenderer` do Quillio chama o PDFium diretamente por `DllImport` (`PdfiumNative.cs`) numa thread
 dedicada (`PdfiumThread`), com o buffer do PDF fixado no heap de objetos fixados. O pacote Docnet.Core
 só fornece o `pdfium.dll`.
 

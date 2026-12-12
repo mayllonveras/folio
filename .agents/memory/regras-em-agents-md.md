@@ -14,4 +14,4 @@ todos os agentes enxerguem as mesmas decisões.
 **Como aplicar:** nunca acrescente regras ao `CLAUDE.md`. Salve fatos do projeto em
 `.agents/memory/` e não só na memória privada da ferramenta. Decidido em 2026-12-10.
 
-Relacionado: [[projeto-nome-folio]].
+Relacionado: [[projeto-nome]].

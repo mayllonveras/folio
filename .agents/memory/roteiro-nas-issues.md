@@ -1,6 +1,6 @@
 ---
 name: roteiro-nas-issues
-description: O plano de funcionalidades do Folio vive nas issues do GitHub; a #37 é o roteiro com a ordem sugerida
+description: O plano de funcionalidades do Quillio vive nas issues do GitHub; a #37 é o roteiro com a ordem sugerida
 type: reference
 ---
 
@@ -16,4 +16,4 @@ sobre como gravar anotações) bloqueia as ferramentas de anotação.
 marque no roteiro e atualize a issue em vez de criar uma duplicada. Labels de área: `páginas`, `anotações`,
 `leitura`, `infra`, `pesquisa`, `roteiro`, `refatoração`.
 
-Relacionado: [[projeto-nome-folio]], [[renderizacao-pdfium]].
+Relacionado: [[projeto-nome]], [[renderizacao-pdfium]].
