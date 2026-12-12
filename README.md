@@ -44,12 +44,11 @@ Para só atualizar, compilar e abrir o app durante o desenvolvimento, use o `abr
 
 Os arquivos da logo ficam em:
 
-- `docs/branding/quillio-logo-1024.png` e `quillio-logo-512.png`: "q" verde-petróleo (#0F5257) com fundo
-  transparente, para fundos claros;
-- `docs/branding/quillio-logo-clara-1024.png`: o mesmo "q" em claro, para fundos escuros;
-- `docs/branding/quillio-icone-1024.png`: o ícone (bloco arredondado verde-petróleo com o "q" claro);
-- `src/Quillio.App/Assets/Quillio.ico`: ícone do executável e da janela (16 a 256 px). De 16 a 32 px o "q" é
-  simplificado (sem a dobra, traço mais grosso) para continuar legível;
+- `docs/branding/quillio-logo-1024.png` e `quillio-logo-512.png`: a "asa de papel" (três folhas em curva: creme com
+  canto dobrado, verde-claro e verde-petróleo), com fundo transparente e um contorno suave para a folha creme não
+  sumir em fundo branco;
+- `src/Quillio.App/Assets/Quillio.ico`: ícone do executável e da janela (16 a 256 px). De 16 a 32 px a asa ocupa
+  mais o quadro e o contorno é mais grosso, para continuar legível;
 - `src/Quillio.App/Assets/Quillio.png`: logo exibida na tela inicial do app.
 
 ## Contribuir
