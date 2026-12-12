@@ -1,10 +1,10 @@
 ---
 name: abrir-como-software-livre
-description: Folio é software livre (MIT, decidido em 2026-12-11); arquivos de contribuição e o que ainda falta
+description: Quilio é software livre (MIT, decidido em 2026-12-11); arquivos de contribuição e o que ainda falta
 type: project
 ---
 
-Em 2026-12-11 o usuário decidiu abrir o Folio para colaboração como software livre, sob a **licença MIT**, e
+Em 2026-12-11 o usuário decidiu abrir o Quilio para colaboração como software livre, sob a **licença MIT**, e
 pediu os arquivos de contribuição: `LICENSE`, `THIRD-PARTY-NOTICES.md` (+ `licenses/PDFium-LICENSE.txt`, copiado do
 pacote Docnet.Core 2.6.0), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1 resumido),
 `SECURITY.md` (relato privado pelo GitHub) e modelos de issue e PR em `.github/`. O repositório já era público.

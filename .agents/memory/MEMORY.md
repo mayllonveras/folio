@@ -1,4 +1,4 @@
-- [Nome do projeto: Folio](projeto-nome-folio.md) — nome escolhido, escopo e repositório
+- [Nome do projeto: Quilio](projeto-nome.md) — Quilio (antes Folio), logo, escopo e repositório
 - [Regras em AGENTS.md](regras-em-agents-md.md) — regras só no AGENTS.md, memória compartilhada no repo
 - [Motor de edição](motor-de-edicao.md) — PDFsharp 6.2.4 primeiro, PDFium como alternativa automática; validado em 768 PDFs reais (100% cobertos)
 - [Roteiro nas issues](roteiro-nas-issues.md) — plano de funcionalidades nas issues do GitHub; #37 é o roteiro; #1 feita, próximas: refatorações #41 a #43, depois #2 a #9

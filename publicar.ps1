@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Gera o Folio.exe da versão mais recente da main, pronto para rodar.
+    Gera o Quilio.exe da versão mais recente da main, pronto para rodar.
 
 .DESCRIPTION
     1. Confere se o git e o .NET 8 SDK estão instalados.
     2. Baixa a main do GitHub (git fetch). Se for seguro, atualiza também a sua main local.
     3. Compila a main numa cópia temporária (git worktree), sem tocar nas suas alterações.
     4. Publica um executável único, autocontido (não precisa do .NET instalado para rodar), em
-       publish\Folio.exe, na raiz do repositório.
+       publish\Quilio.exe, na raiz do repositório.
 
     Com -Local, compila a pasta como ela está agora (com as suas alterações), sem baixar nada.
 
@@ -19,7 +19,7 @@
 param(
     # Compila a cópia de trabalho atual em vez da main do GitHub.
     [switch]$Local,
-    # Abre o Folio ao terminar.
+    # Abre o Quilio ao terminar.
     [switch]$Abrir
 )
 
@@ -98,7 +98,7 @@ if ($Local) {
     }
 
     # Compila numa cópia separada, para não depender do que está aberto ou alterado na pasta.
-    $temporaria = Join-Path ([IO.Path]::GetTempPath()) ("folio-publicar-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $temporaria = Join-Path ([IO.Path]::GetTempPath()) ("quilio-publicar-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
     git worktree add --quiet --detach $temporaria origin/main
     if ($LASTEXITCODE -ne 0) { Falhar 'Não consegui criar a cópia temporária (git worktree).' }
     $fonte = $temporaria
@@ -107,13 +107,13 @@ if ($Local) {
 
 # --- 3. Publicação ---------------------------------------------------------------------------------
 $saida = Join-Path $repo 'publish'
-$exe = Join-Path $saida 'Folio.exe'
+$exe = Join-Path $saida 'Quilio.exe'
 
 try {
-    # Se o Folio publicado estiver aberto, o Windows não deixa substituir o .exe.
-    $aberto = Get-Process -Name Folio, Folio.App -ErrorAction SilentlyContinue |
+    # Se o Quilio publicado estiver aberto, o Windows não deixa substituir o .exe.
+    $aberto = Get-Process -Name Quilio -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and ($_.Path -ieq $exe) }
-    if ($aberto) { Falhar "O Folio de $saida está aberto. Feche-o e rode o script de novo." }
+    if ($aberto) { Falhar "O Quilio de $saida está aberto. Feche-o e rode o script de novo." }
 
     Escrever-Passo "Gerando o executável ($versao)"
     # Gera ao lado de publish\ e só depois troca, para não perder o .exe anterior se a compilação falhar.
@@ -121,7 +121,7 @@ try {
     if (Test-Path $intermediaria) { Remove-Item $intermediaria -Recurse -Force -ErrorAction Stop }
     # Arquivo único e autocontido: roda em qualquer Windows x64, sem instalar o .NET.
     # IncludeNativeLibrariesForSelfExtract põe o pdfium.dll e as DLLs nativas do WPF dentro do .exe.
-    dotnet publish (Join-Path $fonte 'src\Folio.App\Folio.App.csproj') `
+    dotnet publish (Join-Path $fonte 'src\Quilio.App\Quilio.App.csproj') `
         -c Release -r win-x64 --self-contained true `
         -p:PublishSingleFile=true `
         -p:IncludeNativeLibrariesForSelfExtract=true `
@@ -130,19 +130,16 @@ try {
         -o $intermediaria
     if ($LASTEXITCODE -ne 0) { Falhar 'A compilação falhou. Veja as mensagens acima.' }
 
-    # O projeto se chama Folio.App, então o publish gera Folio.App.exe. Um .exe de arquivo único funciona
-    # com qualquer nome; Folio.exe é o nome que o professor vê e copia.
-    $gerado = Join-Path $intermediaria 'Folio.App.exe'
-    if (-not (Test-Path $gerado)) { Falhar "A compilação terminou, mas não encontrei $gerado." }
-    Rename-Item $gerado 'Folio.exe' -ErrorAction Stop
+    # O projeto define AssemblyName=Quilio, então o publish já gera Quilio.exe.
+    if (-not (Test-Path (Join-Path $intermediaria 'Quilio.exe'))) { Falhar "A compilação terminou, mas não encontrei Quilio.exe em $intermediaria." }
 
     if (Test-Path $saida) {
         Remove-Item $saida -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path $saida) { Falhar "Não consegui substituir $saida. Feche o Folio (ou qualquer arquivo aberto dessa pasta) e rode de novo." }
+        if (Test-Path $saida) { Falhar "Não consegui substituir $saida. Feche o Quilio (ou qualquer arquivo aberto dessa pasta) e rode de novo." }
     }
     Move-Item $intermediaria $saida -ErrorAction Stop
     Set-Content -Path (Join-Path $saida 'versao.txt') -Encoding UTF8 -Value @(
-        "Folio gerado em $(Get-Date -Format 'dd/MM/yyyy HH:mm')",
+        "Quilio gerado em $(Get-Date -Format 'dd/MM/yyyy HH:mm')",
         "Código: $versao"
     )
 } finally {
@@ -155,6 +152,6 @@ try {
 if (-not (Test-Path $exe)) { Falhar "Não encontrei $exe no fim da publicação." }
 $tamanho = [math]::Round((Get-Item $exe).Length / 1MB)
 Write-Host "`nPronto! $exe ($tamanho MB)" -ForegroundColor Green
-Write-Host 'Pode copiar o Folio.exe para qualquer pasta ou computador com Windows x64.'
+Write-Host 'Pode copiar o Quilio.exe para qualquer pasta ou computador com Windows x64.'
 
 if ($Abrir) { Start-Process $exe }

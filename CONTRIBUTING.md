@@ -1,6 +1,6 @@
-# Como contribuir com o Folio
+# Como contribuir com o Quilio
 
-Obrigado pelo interesse! O Folio é um visualizador e editor de PDF para Windows, inspirado no Pré-visualização
+Obrigado pelo interesse! O Quilio é um visualizador e editor de PDF para Windows, inspirado no Pré-visualização
 (Preview) do macOS. Contribuições de pessoas e de agentes de IA são bem-vindas, desde que sigam as regras abaixo.
 
 Ao participar, você concorda com o [Código de Conduta](CODE_OF_CONDUCT.md).
@@ -20,10 +20,10 @@ Requer Windows e o [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0
 
 ```powershell
 git clone https://github.com/mayllonveras/folio.git
-cd folio
-dotnet build Folio.sln
-dotnet test Folio.sln
-dotnet run --project src/Folio.App -- caminho\arquivo.pdf
+cd quilio
+dotnet build Quilio.sln
+dotnet test Quilio.sln
+dotnet run --project src/Quilio.App -- caminho\arquivo.pdf
 ```
 
 Se mexer no caminho nativo (PDFium), rode a suíte várias vezes e procure por "anulada", "AccessViolation" ou
@@ -34,7 +34,7 @@ Se mexer no caminho nativo (PDFium), rode a suíte várias vezes e procure por "
 
 - **Um PR por issue**, pequeno, com `Closes #N` na descrição.
 - **Refatoração e mudança de comportamento em PRs separados.**
-- **Toda mudança de comportamento vem com teste** em `tests/Folio.Core.Tests` ou `tests/Folio.App.Tests`.
+- **Toda mudança de comportamento vem com teste** em `tests/Quilio.Core.Tests` ou `tests/Quilio.App.Tests`.
   Para mudanças visuais, anexe uma captura de tela antes e depois.
 - **Mantenha a documentação fiel ao código:** se a mudança altera algo descrito no `AGENTS.md`, no `README.md`
   ou em `.agents/memory/`, atualize no mesmo PR.
@@ -44,12 +44,12 @@ Se mexer no caminho nativo (PDFium), rode a suíte várias vezes e procure por "
 
 - Código, identificadores e mensagens de commit podem ficar em inglês ou português.
 - Comentários e textos para o usuário ficam em **português do Brasil**, com acentuação correta.
-- Siga os padrões já usados no código: MVVM sem bibliotecas, duas camadas (`Folio.Core` sem interface gráfica e
-  `Folio.App` em WPF), sem contêiner de injeção de dependência. Os motivos estão no `AGENTS.md`.
+- Siga os padrões já usados no código: MVVM sem bibliotecas, duas camadas (`Quilio.Core` sem interface gráfica e
+  `Quilio.App` em WPF), sem contêiner de injeção de dependência. Os motivos estão no `AGENTS.md`.
 
 ## Dependências e licenças
 
-O Folio é distribuído sob a [licença MIT](LICENSE). Por isso:
+O Quilio é distribuído sob a [licença MIT](LICENSE). Por isso:
 
 - Não acrescente dependências com licença AGPL, GPL ou que exijam pagamento (por exemplo, iText ou PDFsharp 6.5
   em diante). Prefira MIT, BSD ou Apache-2.0.

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Usado SÓ como fornecedor do pdfium.dll (MIT). O código C# do Docnet não é usado: o leitor de alto
+         nível dele derrubava o processo ao fechar documentos. Ver PdfiumNative.cs. -->
+    <PackageReference Include="Docnet.Core" Version="2.6.0" />
+    <!-- Fixado em 6.2.4 (MIT). A partir da 6.5.0 a licença é AGPL-3.0. -->
+    <PackageReference Include="PDFsharp" Version="6.2.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Quilio.Core.Tests" />
+  </ItemGroup>
+
+</Project>

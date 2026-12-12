@@ -2,7 +2,7 @@
 
 ## Nosso compromisso
 
-Nós, como participantes, colaboradores e mantenedores, nos comprometemos a fazer da participação no Folio uma
+Nós, como participantes, colaboradores e mantenedores, nos comprometemos a fazer da participação no Quilio uma
 experiência livre de assédio para todas as pessoas, independentemente de idade, corpo, deficiência visível ou
 invisível, etnia, características sexuais, identidade ou expressão de gênero, nível de experiência, escolaridade,
 situação socioeconômica, nacionalidade, aparência, raça, religião ou identidade e orientação sexual.

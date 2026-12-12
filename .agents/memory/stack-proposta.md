@@ -1,6 +1,6 @@
 ---
 name: stack-proposta
-description: Stack do Folio confirmada pelo usuário: WPF, PDFium para renderizar, PDFsharp 6.2.4 (MIT) para editar páginas em memória
+description: Stack do Quilio confirmada pelo usuário: WPF, PDFium para renderizar, PDFsharp 6.2.4 (MIT) para editar páginas em memória
 type: project
 ---
 
@@ -20,4 +20,4 @@ exporta `FPDF_MovePages`). A versão importa: a 6.5.0 e a 7.0 preview passaram a
 Nunca atualizar o PDFsharp além da 6.2.x sem o usuário decidir sobre a licença. O .NET 8 SDK (8.0.428) foi
 instalado via winget nesta máquina com autorização do usuário.
 
-Relacionado: [[projeto-nome-folio]], [[renderizacao-pdfium]], [[motor-de-edicao]].
+Relacionado: [[projeto-nome]], [[renderizacao-pdfium]], [[motor-de-edicao]].

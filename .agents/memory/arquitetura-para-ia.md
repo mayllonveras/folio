@@ -1,6 +1,6 @@
 ---
 name: arquitetura-para-ia
-description: Por que o Folio mantém arquitetura simples (2 camadas, sem DI/Clean Architecture) pensando em desenvolvimento por IA
+description: Por que o Quilio mantém arquitetura simples (2 camadas, sem DI/Clean Architecture) pensando em desenvolvimento por IA
 type: feedback
 ---
 
