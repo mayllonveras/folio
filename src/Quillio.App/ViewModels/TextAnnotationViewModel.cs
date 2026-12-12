@@ -494,3 +494,87 @@ public sealed class AnnotationListItemViewModel : ObservableObject
         set => Set(ref _isReactionPickerOpen, value);
     }
 }
+
+/// <summary>
+/// Barra flutuante de ações ("Marcar" e "Comentar") exibida no modo normal ao passar o mouse
+/// sobre um texto ou ao selecionar um trecho do PDF.
+/// </summary>
+public sealed class NormalTextActionViewModel : ObservableObject
+{
+    private const double ActionBarWidth = 178;
+    private const double ActionBarHeight = 32;
+    private const double ActionBarGap = 6;
+    private const double ActionBarMargin = 4;
+
+    private double _zoom;
+    private readonly double _pageWidthPoints;
+    private readonly double _pageHeightPoints;
+
+    public NormalTextActionViewModel(
+        int pageIndex,
+        IReadOnlyList<VisualRect> rects,
+        string text,
+        bool isFromHover,
+        double pageWidthPoints,
+        double pageHeightPoints,
+        double zoom)
+    {
+        PageIndex = pageIndex;
+        Rects = rects;
+        Text = text;
+        IsFromHover = isFromHover;
+        _pageWidthPoints = pageWidthPoints;
+        _pageHeightPoints = pageHeightPoints;
+        _zoom = zoom;
+
+        AnchorLeft = rects.Min(r => r.Left);
+        AnchorRight = rects.Max(r => r.Right);
+        AnchorTop = rects.Min(r => r.Top);
+        AnchorBottom = rects.Max(r => r.Bottom);
+    }
+
+    public int PageIndex { get; }
+    public IReadOnlyList<VisualRect> Rects { get; }
+    public string Text { get; }
+    public bool IsFromHover { get; }
+    public double AnchorLeft { get; }
+    public double AnchorRight { get; }
+    public double AnchorTop { get; }
+    public double AnchorBottom { get; }
+
+    public double ActionBarLeft
+    {
+        get
+        {
+            var scale = _zoom * PageViewModel.DipPerPoint;
+            var pageWidthDip = _pageWidthPoints * scale;
+            var centerX = ((AnchorLeft + AnchorRight) * 0.5) * scale;
+            var left = centerX - (ActionBarWidth * 0.5);
+            var maxLeft = Math.Max(ActionBarMargin, pageWidthDip - ActionBarWidth - ActionBarMargin);
+            return Math.Clamp(left, ActionBarMargin, maxLeft);
+        }
+    }
+
+    public double ActionBarTop
+    {
+        get
+        {
+            var scale = _zoom * PageViewModel.DipPerPoint;
+            var pageHeightDip = _pageHeightPoints * scale;
+            var above = AnchorTop * scale - ActionBarHeight - ActionBarGap;
+            if (above >= ActionBarMargin)
+                return above;
+
+            var below = AnchorBottom * scale + ActionBarGap;
+            var maxTop = Math.Max(ActionBarMargin, pageHeightDip - ActionBarHeight - ActionBarMargin);
+            return Math.Clamp(below, ActionBarMargin, maxTop);
+        }
+    }
+
+    public void ApplyZoom(double zoom)
+    {
+        _zoom = zoom;
+        Raise(nameof(ActionBarLeft));
+        Raise(nameof(ActionBarTop));
+    }
+}

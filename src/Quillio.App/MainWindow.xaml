@@ -471,18 +471,13 @@
                                       Margin="0,0,0,16" Background="White"
                                       PreviewMouseLeftButtonDown="PageGrid_PreviewMouseLeftButtonDown"
                                       MouseMove="PageGrid_MouseMove"
-                                      MouseLeftButtonUp="PageGrid_MouseLeftButtonUp">
+                                      MouseLeftButtonUp="PageGrid_MouseLeftButtonUp"
+                                      MouseLeave="PageGrid_MouseLeave">
                                     <Image Source="{Binding Image}" Stretch="Fill"
                                            RenderOptions.BitmapScalingMode="Fant"/>
 
-                                    <!-- Camada de anotações sobre a página (ativa só com a barra de anotação aberta) -->
-                                    <Canvas Background="Transparent"
-                                            Visibility="{Binding DataContext.IsAnnotationBarShown, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
-                                            Cursor="{Binding DataContext.PageOverlayCursor, RelativeSource={RelativeSource AncestorType=Window}}"
-                                            MouseLeftButtonDown="PageOverlay_MouseLeftButtonDown"
-                                            MouseMove="PageOverlay_MouseMove"
-                                            MouseLeftButtonUp="PageOverlay_MouseLeftButtonUp">
-                                        <!-- Pré-visualização ao vivo do marca-texto durante o arraste -->
+                                    <!-- Pré-visualização de destaque/seleção de texto (modo normal e modo anotação) -->
+                                    <Canvas IsHitTestVisible="False">
                                         <ItemsControl ItemsSource="{Binding HighlightPreview}" Focusable="False" IsHitTestVisible="False">
                                             <ItemsControl.ItemsPanel>
                                                 <ItemsPanelTemplate>
@@ -504,6 +499,53 @@
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
+                                    </Canvas>
+
+                                    <!-- Barra flutuante Marcar / Comentar no modo normal -->
+                                    <Canvas Visibility="{Binding HasNormalTextAction, Converter={StaticResource BoolToVisibility}}">
+                                        <Border Canvas.Left="{Binding NormalTextAction.ActionBarLeft}"
+                                                Canvas.Top="{Binding NormalTextAction.ActionBarTop}"
+                                                Background="{StaticResource ToolbarBrush}"
+                                                BorderBrush="{StaticResource DividerBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="6"
+                                                Padding="2"
+                                                MouseEnter="NormalTextActionBar_MouseEnter"
+                                                MouseLeave="NormalTextActionBar_MouseLeave">
+                                            <Border.Effect>
+                                                <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.18" Color="#000000"/>
+                                            </Border.Effect>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="0"
+                                                        Command="{Binding DataContext.MarkNormalTextCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Marcar texto com marca-texto">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE7E6;"/>
+                                                        <TextBlock Margin="5,0,0,0" FontSize="12" Text="Marcar"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Border Width="1" Margin="2,4" Background="{StaticResource DividerBrush}"/>
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="0"
+                                                        Command="{Binding DataContext.CommentNormalTextCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Comentar sobre este trecho">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE90A;"/>
+                                                        <TextBlock Margin="5,0,0,0" FontSize="12" Text="Comentar"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                        </Border>
+                                    </Canvas>
+
+                                    <!-- Camada de anotações sobre a página (ativa só com a barra de anotação aberta) -->
+                                    <Canvas Background="Transparent"
+                                            Visibility="{Binding DataContext.IsAnnotationBarShown, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}"
+                                            Cursor="{Binding DataContext.PageOverlayCursor, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            MouseLeftButtonDown="PageOverlay_MouseLeftButtonDown"
+                                            MouseMove="PageOverlay_MouseMove"
+                                            MouseLeftButtonUp="PageOverlay_MouseLeftButtonUp">
 
                                         <!-- Destaques existentes (selecionáveis para mudar cor ou excluir) -->
                                         <ItemsControl ItemsSource="{Binding Highlights}" Focusable="False">
@@ -655,6 +697,11 @@
                                                     <MenuItem Header="Copiar como imagem"
                                                               InputGestureText="Ctrl+C"
                                                               Command="{Binding PlacementTarget.Tag.CopySelectedAreaCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                    <MenuItem Header="Marcar área"
+                                                              Command="{Binding PlacementTarget.Tag.HighlightSelectedAreaCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                    <MenuItem Header="Comentar área"
+                                                              Command="{Binding PlacementTarget.Tag.CommentSelectedAreaCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                    <Separator/>
                                                     <MenuItem Header="Limpar seleção"
                                                               InputGestureText="Esc"
                                                               Command="{Binding PlacementTarget.Tag.ClearAreaSelectionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
@@ -714,15 +761,37 @@
                                             <Border.Effect>
                                                 <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.18" Color="#000000"/>
                                             </Border.Effect>
-                                            <Button Style="{StaticResource ToolbarButton}"
-                                                    Padding="8,4" Margin="0"
-                                                    Command="{Binding DataContext.CopySelectedAreaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    ToolTip="Copiar área selecionada como imagem (Ctrl+C)">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE8C8;"/>
-                                                    <TextBlock Margin="6,0,0,0" FontSize="12" Text="Copiar imagem"/>
-                                                </StackPanel>
-                                            </Button>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="0"
+                                                        Command="{Binding DataContext.CopySelectedAreaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Copiar área selecionada como imagem (Ctrl+C)">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE8C8;"/>
+                                                        <TextBlock Margin="6,0,0,0" FontSize="12" Text="Copiar imagem"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Border Width="1" Margin="2,4" Background="{StaticResource DividerBrush}"/>
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="0"
+                                                        Command="{Binding DataContext.HighlightSelectedAreaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Destacar área selecionada">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE7E6;"/>
+                                                        <TextBlock Margin="5,0,0,0" FontSize="12" Text="Marcar"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Border Width="1" Margin="2,4" Background="{StaticResource DividerBrush}"/>
+                                                <Button Style="{StaticResource ToolbarButton}"
+                                                        Padding="8,4" Margin="0"
+                                                        Command="{Binding DataContext.CommentSelectedAreaCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        ToolTip="Comentar sobre a área selecionada">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Style="{StaticResource GlyphText}" FontSize="12" Text="&#xE90A;"/>
+                                                        <TextBlock Margin="5,0,0,0" FontSize="12" Text="Comentar"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
                                         </Border>
                                     </Canvas>
 

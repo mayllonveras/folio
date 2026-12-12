@@ -624,6 +624,7 @@ public sealed class PdfAnnotationsTests
         Assert.NotNull(replyDict);
         Assert.Equal("/Text", replyDict!.Elements.GetName("/Subtype"));
         Assert.Equal("/R", replyDict.Elements.GetName("/RT"));
+        Assert.Equal(2, replyDict.Elements.GetInteger("/F"));
         Assert.True(replyDict.Elements.ContainsKey("/IRT"));
         Assert.Equal("Maria", replyDict.Elements.GetString("/T"));
 
@@ -631,6 +632,7 @@ public sealed class PdfAnnotationsTests
         Assert.NotNull(statusDict);
         Assert.Equal("/Marked", statusDict!.Elements.GetName("/StateModel"));
         Assert.Equal("/Marked", statusDict.Elements.GetName("/State"));
+        Assert.Equal(2, statusDict.Elements.GetInteger("/F"));
         Assert.True(statusDict.Elements.ContainsKey("/IRT"));
 
         // Reabrir o comentário volta IsResolved para false.

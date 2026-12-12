@@ -118,7 +118,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             () => IsAnnotationsSidebarOpen = !IsAnnotationsSidebarOpen, () => HasDocument);
         ToggleAreaSelectionModeCommand = new RelayCommand(() => IsAreaSelectionMode = !IsAreaSelectionMode, () => HasDocument);
         CopySelectedAreaCommand = new RelayCommand(() => _ = CopySelectedAreaAsync(), () => HasAreaSelection && !_isBusy);
+        HighlightSelectedAreaCommand = new RelayCommand(
+            () => _ = CreateHighlightFromAreaSelectionAsync(startComment: false),
+            () => HasAreaSelection && !_isBusy);
+        CommentSelectedAreaCommand = new RelayCommand(
+            () => _ = CreateHighlightFromAreaSelectionAsync(startComment: true),
+            () => HasAreaSelection && !_isBusy);
         ClearAreaSelectionCommand = new RelayCommand(ClearAreaSelection, () => HasAreaSelection);
+        MarkNormalTextCommand = new RelayCommand(
+            () => _ = ApplyNormalTextActionAsync(startComment: false),
+            () => HasNormalTextAction && !_isBusy);
+        CommentNormalTextCommand = new RelayCommand(
+            () => _ = ApplyNormalTextActionAsync(startComment: true),
+            () => HasNormalTextAction && !_isBusy);
         SelectToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Select, () => IsAnnotationBarShown);
         TextToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Text, () => IsAnnotationBarShown);
         HighlightToolCommand = new RelayCommand(() => SelectedTool = AnnotationTool.Highlight, () => IsAnnotationBarShown);
@@ -215,7 +227,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ICommand ToggleAnnotationsSidebarCommand { get; }
     public ICommand ToggleAreaSelectionModeCommand { get; }
     public ICommand CopySelectedAreaCommand { get; }
+    public ICommand HighlightSelectedAreaCommand { get; }
+    public ICommand CommentSelectedAreaCommand { get; }
     public ICommand ClearAreaSelectionCommand { get; }
+    public ICommand MarkNormalTextCommand { get; }
+    public ICommand CommentNormalTextCommand { get; }
     public ICommand SelectToolCommand { get; }
     public ICommand TextToolCommand { get; }
     public ICommand HighlightToolCommand { get; }
@@ -357,6 +373,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Raise(nameof(AnnotationHint));
             if (value)
             {
+                ClearNormalTextAction();
                 SelectedTool = AnnotationTool.Text;
                 ReloadAllAnnotations();
             }
@@ -1380,8 +1397,44 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (rects.Count == 0)
             return false;
 
-        var isCommentTool = _selectedTool == AnnotationTool.Comment;
-        var initialContents = isCommentTool ? string.Empty : text;
+        var startComment = _selectedTool == AnnotationTool.Comment;
+        return await CreateHighlightCoreAsync(
+            tab,
+            pageIndex,
+            rects,
+            _annotationColor,
+            startComment ? string.Empty : text,
+            startComment);
+    }
+
+    /// <summary>Cria um destaque ou comentário sobre a área retangular selecionada (imagens, gráficos ou qualquer região).</summary>
+    public async Task<bool> CreateHighlightFromAreaSelectionAsync(bool startComment)
+    {
+        if (_activeTab is not { } tab || tab.AreaSelection is not { } selection || _isBusy)
+            return false;
+        if (selection.Width < 1 || selection.Height < 1)
+            return false;
+
+        var pageIndex = selection.PageIndex;
+        var rect = new VisualRect(selection.Left, selection.Top, selection.Left + selection.Width, selection.Top + selection.Height);
+        var color = _annotationColor == PdfColor.Black ? PdfColor.HighlightYellow : _annotationColor;
+        ClearAreaSelection();
+        if (IsAreaSelectionMode)
+            IsAreaSelectionMode = false;
+
+        return await CreateHighlightCoreAsync(tab, pageIndex, new[] { rect }, color, string.Empty, startComment);
+    }
+
+    private async Task<bool> CreateHighlightCoreAsync(
+        DocumentTabViewModel tab,
+        int pageIndex,
+        IReadOnlyList<VisualRect> rects,
+        PdfColor color,
+        string initialContents,
+        bool startComment)
+    {
+        if (_isBusy || pageIndex < 0 || pageIndex >= tab.Pages.Count || rects.Count == 0)
+            return false;
 
         _isBusy = true;
         CommandManager.InvalidateRequerySuggested();
@@ -1390,13 +1443,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             var (_, created) = await tab.Document.AddHighlightAsync(
                 pageIndex,
                 rects,
-                _annotationColor,
+                color,
                 initialContents,
                 _userProfile.DisplayName,
                 _userProfile.AuthorId);
             RefreshPageAnnotations(tab, pageIndex, selectId: created.Id);
 
-            if (isCommentTool)
+            if (startComment)
             {
                 IsAnnotationsSidebarOpen = true;
                 var listItem = tab.DocumentAnnotations.FirstOrDefault(item => item.Id == created.Id);
@@ -1418,14 +1471,149 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static readonly PdfColor NormalSelectionTint = new(59, 130, 246);
+
+    public bool IsNormalMode => HasDocument && !_isAnnotationMode && !_isAreaSelectionMode && !HasPendingImage;
+
+    public bool HasNormalTextAction
+        => _activeTab?.Pages.Any(p => p.NormalTextAction is not null) == true;
+
+    public bool HasDraggedNormalTextSelection
+        => _activeTab?.Pages.Any(p => p.NormalTextAction is { IsFromHover: false }) == true;
+
+    /// <summary>
+    /// No modo normal, detecta se há texto sob o cursor e exibe o destaque suave da linha
+    /// com as opções rápidas "Marcar" e "Comentar".
+    /// </summary>
+    public bool UpdateNormalTextHover(int pageIndex, double xPt, double yPt)
+    {
+        if (!IsNormalMode || _isBusy || _activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count)
+            return false;
+
+        if (HasDraggedNormalTextSelection)
+            return true;
+
+        var hit = tab.Document.HitTestTextAt(pageIndex, xPt, yPt);
+        if (!hit.HasTextLayer || hit.Rects.Count == 0)
+        {
+            ClearNormalTextAction(onlyIfHover: true);
+            return false;
+        }
+
+        ShowNormalTextAction(tab, pageIndex, hit.Rects, hit.Text, isFromHover: true);
+        return true;
+    }
+
+    /// <summary>Atualiza a pré-visualização azulada enquanto o usuário arrasta sobre o texto no modo normal.</summary>
+    public void PreviewNormalTextDrag(int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        if (!IsNormalMode || _activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count)
+            return;
+
+        ClearNormalTextAction();
+        var selection = tab.Document.SelectText(pageIndex, startX, startY, endX, endY);
+        if (selection.HasTextLayer && selection.Rects.Count > 0)
+            tab.Pages[pageIndex].SetHighlightPreview(selection.Rects, NormalSelectionTint);
+    }
+
+    /// <summary>Finaliza a seleção de texto no modo normal e exibe as opções "Marcar" e "Comentar".</summary>
+    public bool CommitNormalTextDrag(int pageIndex, double startX, double startY, double endX, double endY)
+    {
+        if (!IsNormalMode || _activeTab is not { } tab || pageIndex < 0 || pageIndex >= tab.Pages.Count)
+            return false;
+
+        var selection = tab.Document.SelectText(pageIndex, startX, startY, endX, endY);
+        if (!selection.HasTextLayer || selection.Rects.Count == 0)
+        {
+            ClearNormalTextAction();
+            return false;
+        }
+
+        ShowNormalTextAction(tab, pageIndex, selection.Rects, selection.Text, isFromHover: false);
+        return true;
+    }
+
+    private void ShowNormalTextAction(
+        DocumentTabViewModel tab, int pageIndex, IReadOnlyList<VisualRect> rects, string text, bool isFromHover)
+    {
+        for (var i = 0; i < tab.Pages.Count; i++)
+        {
+            if (i == pageIndex) continue;
+            tab.Pages[i].ClearHighlightPreview();
+            tab.Pages[i].NormalTextAction = null;
+        }
+
+        var page = tab.Pages[pageIndex];
+        page.SetHighlightPreview(rects, NormalSelectionTint);
+        page.NormalTextAction = new NormalTextActionViewModel(
+            pageIndex,
+            rects,
+            text,
+            isFromHover,
+            page.WidthPoints,
+            page.HeightPoints,
+            tab.Zoom);
+        Raise(nameof(HasNormalTextAction));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    public void ClearNormalTextAction(bool onlyIfHover = false)
+    {
+        if (_activeTab is not { } tab) return;
+
+        var changed = false;
+        foreach (var page in tab.Pages)
+        {
+            if (page.NormalTextAction is null)
+            {
+                if (!onlyIfHover && page.HighlightPreview.Count > 0)
+                    page.ClearHighlightPreview();
+                continue;
+            }
+
+            if (onlyIfHover && !page.NormalTextAction.IsFromHover)
+                continue;
+
+            page.ClearHighlightPreview();
+            page.NormalTextAction = null;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            Raise(nameof(HasNormalTextAction));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public async Task<bool> ApplyNormalTextActionAsync(bool startComment)
+    {
+        if (_activeTab is not { } tab || _isBusy)
+            return false;
+
+        var target = tab.Pages.Select(p => p.NormalTextAction).FirstOrDefault(a => a is not null);
+        if (target is null)
+            return false;
+
+        var color = _annotationColor == PdfColor.Black ? PdfColor.HighlightYellow : _annotationColor;
+        ClearNormalTextAction();
+        return await CreateHighlightCoreAsync(
+            tab,
+            target.PageIndex,
+            target.Rects,
+            color,
+            startComment ? string.Empty : target.Text,
+            startComment);
+    }
+
     private static (IReadOnlyList<VisualRect> Rects, string Text) ResolveHighlightDrag(
         DocumentTabViewModel tab, int pageIndex, double startX, double startY, double endX, double endY)
     {
         var selection = tab.Document.SelectText(pageIndex, startX, startY, endX, endY);
-        if (selection.HasTextLayer)
+        if (selection.HasTextLayer && selection.Rects.Count > 0)
             return (selection.Rects, selection.Text);
 
-        // PDF digitalizado (sem camada de texto): permite destaque retangular livre ao arrastar.
+        // PDF digitalizado ou área sem texto (imagem, gráfico): permite destaque retangular livre ao arrastar.
         var page = tab.Pages[pageIndex];
         var minX = Math.Clamp(Math.Min(startX, endX), 0, page.WidthPoints);
         var maxX = Math.Clamp(Math.Max(startX, endX), 0, page.WidthPoints);

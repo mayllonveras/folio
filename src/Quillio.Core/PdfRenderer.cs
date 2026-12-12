@@ -289,29 +289,7 @@ public sealed class PdfRenderer : IDisposable
 
                     var first = Math.Min(startIdx, endIdx);
                     var count = Math.Abs(endIdx - startIdx) + 1;
-
-                    var rectCount = PdfiumNative.FPDFText_CountRects(textPage, first, count);
-                    var rects = new List<VisualRect>(Math.Max(0, rectCount));
-                    for (var i = 0; i < rectCount; i++)
-                    {
-                        if (PdfiumNative.FPDFText_GetRect(textPage, i, out var l, out var t, out var r, out var b) == 0)
-                            continue;
-
-                        PdfiumNative.FPDF_PageToDevice(page, 0, 0, scaledW, scaledH, 0, l, t, out var dx1, out var dy1);
-                        PdfiumNative.FPDF_PageToDevice(page, 0, 0, scaledW, scaledH, 0, r, b, out var dx2, out var dy2);
-
-                        var vLeft = Math.Min(dx1, dx2) / CoordScale;
-                        var vRight = Math.Max(dx1, dx2) / CoordScale;
-                        var vTop = Math.Min(dy1, dy2) / CoordScale;
-                        var vBottom = Math.Max(dy1, dy2) / CoordScale;
-
-                        if (vRight > vLeft && vBottom > vTop)
-                            rects.Add(new VisualRect(vLeft, vTop, vRight, vBottom));
-                    }
-
-                    var mergedRects = PdfAnnotations.MergeLineRects(rects);
-                    var text = ExtractText(textPage, first, count);
-                    return new PageTextSelection(true, mergedRects, text);
+                    return BuildSelectionForRange(page, textPage, scaledW, scaledH, first, count);
                 }
                 finally
                 {
@@ -323,6 +301,117 @@ public sealed class PdfRenderer : IDisposable
                 PdfiumNative.FPDF_ClosePage(page);
             }
         });
+    }
+
+    /// <summary>
+    /// Verifica se há texto exatamente sob o ponto visual <paramref name="visualX"/>, <paramref name="visualY"/> e,
+    /// caso haja, devolve os retângulos e o texto da linha correspondente.
+    /// </summary>
+    public PageTextSelection HitTestTextAt(int pageIndex, double visualX, double visualY)
+    {
+        if (pageIndex < 0 || pageIndex >= PageCount)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex), pageIndex, $"Página fora do intervalo (0 a {PageCount - 1}).");
+
+        const double CoordScale = 100.0;
+        var size = PageSizes[pageIndex];
+        var scaledW = Math.Max(1, (int)Math.Round(size.Width * CoordScale));
+        var scaledH = Math.Max(1, (int)Math.Round(size.Height * CoordScale));
+
+        return PdfiumThread.Run(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            var page = PdfiumNative.FPDF_LoadPage(_document, pageIndex);
+            if (page == IntPtr.Zero)
+                return new PageTextSelection(false, Array.Empty<VisualRect>(), string.Empty);
+
+            try
+            {
+                var textPage = PdfiumNative.FPDFText_LoadPage(page);
+                if (textPage == IntPtr.Zero)
+                    return new PageTextSelection(false, Array.Empty<VisualRect>(), string.Empty);
+
+                try
+                {
+                    var totalChars = PdfiumNative.FPDFText_CountChars(textPage);
+                    if (totalChars <= 0)
+                        return new PageTextSelection(false, Array.Empty<VisualRect>(), string.Empty);
+
+                    PdfiumNative.FPDF_DeviceToPage(
+                        page, 0, 0, scaledW, scaledH, 0,
+                        (int)Math.Round(visualX * CoordScale), (int)Math.Round(visualY * CoordScale),
+                        out var pageX, out var pageY);
+
+                    var idx = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pageX, pageY, 4, 4);
+                    if (idx < 0)
+                        return new PageTextSelection(true, Array.Empty<VisualRect>(), string.Empty);
+
+                    if (PdfiumNative.FPDFText_GetCharBox(textPage, idx, out _, out _, out var baseBottom, out var baseTop) == 0)
+                        return new PageTextSelection(true, Array.Empty<VisualRect>(), string.Empty);
+
+                    var baseCenterY = (baseBottom + baseTop) * 0.5;
+                    var toleranceY = Math.Max(4.0, Math.Abs(baseTop - baseBottom) * 0.65);
+
+                    var first = idx;
+                    while (first > 0 && IsSameTextLine(textPage, first - 1, baseCenterY, toleranceY))
+                        first--;
+
+                    var last = idx;
+                    while (last + 1 < totalChars && IsSameTextLine(textPage, last + 1, baseCenterY, toleranceY))
+                        last++;
+
+                    return BuildSelectionForRange(page, textPage, scaledW, scaledH, first, last - first + 1);
+                }
+                finally
+                {
+                    PdfiumNative.FPDFText_ClosePage(textPage);
+                }
+            }
+            finally
+            {
+                PdfiumNative.FPDF_ClosePage(page);
+            }
+        });
+    }
+
+    private static bool IsSameTextLine(IntPtr textPage, int charIndex, double baseCenterY, double toleranceY)
+    {
+        var ch = PdfiumNative.FPDFText_GetUnicode(textPage, charIndex);
+        if (ch is '\r' or '\n')
+            return false;
+        if (PdfiumNative.FPDFText_GetCharBox(textPage, charIndex, out _, out _, out var b, out var t) == 0)
+            return false;
+
+        var centerY = (b + t) * 0.5;
+        return Math.Abs(centerY - baseCenterY) <= toleranceY;
+    }
+
+    private static PageTextSelection BuildSelectionForRange(
+        IntPtr page, IntPtr textPage, int scaledW, int scaledH, int first, int count)
+    {
+        const double CoordScale = 100.0;
+        var rectCount = PdfiumNative.FPDFText_CountRects(textPage, first, count);
+        var rects = new List<VisualRect>(Math.Max(0, rectCount));
+        for (var i = 0; i < rectCount; i++)
+        {
+            if (PdfiumNative.FPDFText_GetRect(textPage, i, out var l, out var t, out var r, out var b) == 0)
+                continue;
+
+            PdfiumNative.FPDF_PageToDevice(page, 0, 0, scaledW, scaledH, 0, l, t, out var dx1, out var dy1);
+            PdfiumNative.FPDF_PageToDevice(page, 0, 0, scaledW, scaledH, 0, r, b, out var dx2, out var dy2);
+
+            var vLeft = Math.Min(dx1, dx2) / CoordScale;
+            var vRight = Math.Max(dx1, dx2) / CoordScale;
+            var vTop = Math.Min(dy1, dy2) / CoordScale;
+            var vBottom = Math.Max(dy1, dy2) / CoordScale;
+
+            if (vRight > vLeft && vBottom > vTop)
+                rects.Add(new VisualRect(vLeft, vTop, vRight, vBottom));
+        }
+
+        var mergedRects = PdfAnnotations.MergeLineRects(rects);
+        var text = ExtractText(textPage, first, count);
+        return new PageTextSelection(true, mergedRects, text);
     }
 
     private static int FindCharIndex(IntPtr textPage, double pageX, double pageY)

@@ -705,6 +705,7 @@ public static class PdfAnnotations
                 trimmedAuthor,
                 trimmedAuthorId,
                 now);
+            reply.Elements.SetInteger("/F", 2); // Hidden: não desenha ícone sobre o texto, aparece na thread /IRT
             reply.Elements.SetReference("/IRT", parent);
             reply.Elements.SetName("/RT", "/R");
             reply.Elements.SetName("/Name", "/Comment");
@@ -753,6 +754,7 @@ public static class PdfAnnotations
                 trimmedAuthor,
                 trimmedAuthorId,
                 now);
+            statusAnnot.Elements.SetInteger("/F", 2); // Hidden: não desenha ícone sobre o texto
             statusAnnot.Elements.SetReference("/IRT", parent);
             statusAnnot.Elements.SetName("/RT", "/R");
             statusAnnot.Elements.SetName("/StateModel", "/Marked");

@@ -43,6 +43,7 @@ public sealed class PageViewModel : ObservableObject
     private bool _isSelected;
     private ActiveTextEditorViewModel? _activeEditor;
     private PageAreaSelectionViewModel? _areaSelection;
+    private NormalTextActionViewModel? _normalTextAction;
     private PageImagePlacementViewModel? _pendingImage;
 
     public PageViewModel(int index, PdfPageSize size, IPageImageProvider provider)
@@ -131,6 +132,19 @@ public sealed class PageViewModel : ObservableObject
 
     public bool HasAreaSelection => _areaSelection is not null;
 
+    /// <summary>Barra flutuante Marcar/Comentar no modo normal sobre esta página, ou <c>null</c>.</summary>
+    public NormalTextActionViewModel? NormalTextAction
+    {
+        get => _normalTextAction;
+        internal set
+        {
+            if (!Set(ref _normalTextAction, value)) return;
+            Raise(nameof(HasNormalTextAction));
+        }
+    }
+
+    public bool HasNormalTextAction => _normalTextAction is not null;
+
     /// <summary>Imagem pendente de inserção posicionada sobre esta página, ou <c>null</c>.</summary>
     public PageImagePlacementViewModel? PendingImage
     {
@@ -184,6 +198,7 @@ public sealed class PageViewModel : ObservableObject
             preview.ApplyZoom(zoom);
         _activeEditor?.ApplyZoom(zoom);
         _areaSelection?.ApplyZoom(zoom);
+        _normalTextAction?.ApplyZoom(zoom);
         _pendingImage?.ApplyZoom(zoom);
         _pageSlot.Refresh(delayMilliseconds: 150);
     }
