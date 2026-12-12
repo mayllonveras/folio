@@ -19,7 +19,7 @@ public sealed class PageAreaSelectionViewModel : ObservableObject
 {
     public const double HandleSize = 10;
     private const double HandleHalfSize = HandleSize / 2.0;
-    private const double ActionBarWidth = 128;
+    private const double ActionBarWidth = 292;
     private const double ActionBarHeight = 32;
     private const double ActionBarGap = 6;
     private const double ActionBarMargin = 4;

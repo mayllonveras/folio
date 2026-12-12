@@ -30,6 +30,11 @@ public partial class MainWindow : Window
     private Point _areaDragStartPoints;
     private int _highlightDragPageIndex = -1;
     private Point _highlightDragStartPoints;
+    private int _normalTextDragPageIndex = -1;
+    private Point _normalTextDragStartPoints;
+    private readonly System.Windows.Threading.DispatcherTimer _normalHoverTimer;
+    private (int PageIndex, double XPt, double YPt)? _pendingHoverPoint;
+    private bool _isPointerOverNormalTextActionBar;
     private bool _isDraggingPendingImage;
     private Point _pendingImageDragStartPoint;
     private double _pendingImageStartLeft;
@@ -41,6 +46,11 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = _viewModel;
+        _normalHoverTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(160),
+        };
+        _normalHoverTimer.Tick += NormalHoverTimer_Tick;
 
         _viewModel.FilePicker = PickFile;
         _viewModel.ImportPagesPicker = PickImportPages;
@@ -438,6 +448,13 @@ public partial class MainWindow : Window
                 if (_viewModel.IsAreaSelectionMode)
                 {
                     _viewModel.IsAreaSelectionMode = false;
+                    e.Handled = true;
+                    return;
+                }
+
+                if (_viewModel.HasNormalTextAction)
+                {
+                    _viewModel.ClearNormalTextAction();
                     e.Handled = true;
                     return;
                 }
@@ -1005,28 +1022,130 @@ public partial class MainWindow : Window
     private void PageGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Grid grid || grid.DataContext is not PageViewModel page) return;
-        if (_viewModel.IsAreaSelectionMode
-            || Keyboard.Modifiers != ModifierKeys.Alt
-            || !_viewModel.HasDocument
-            || _viewModel.IsBusy
-            || _viewModel.HasPendingImage)
+        if (!_viewModel.HasDocument || _viewModel.IsBusy || _viewModel.HasPendingImage)
             return;
         if (IsInsideButton(e.OriginalSource as DependencyObject))
             return;
 
-        BeginAreaSelectionDrag(grid, page, e);
+        if (!_viewModel.IsAreaSelectionMode && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            _normalHoverTimer.Stop();
+            _viewModel.ClearNormalTextAction();
+            BeginAreaSelectionDrag(grid, page, e);
+            return;
+        }
+
+        if (!_viewModel.IsNormalMode)
+            return;
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        _normalHoverTimer.Stop();
+        var pos = e.GetPosition(grid);
+        _normalTextDragPageIndex = page.Index;
+        _normalTextDragStartPoints = new Point(
+            Math.Clamp(pos.X / scale, 0, page.WidthPoints),
+            Math.Clamp(pos.Y / scale, 0, page.HeightPoints));
+        grid.CaptureMouse();
     }
 
     private void PageGrid_MouseMove(object sender, MouseEventArgs e)
     {
         if (sender is not Grid grid || grid.DataContext is not PageViewModel page) return;
-        MoveAreaSelectionDrag(grid, page, e);
+
+        if (_areaSelectionPageIndex >= 0)
+        {
+            MoveAreaSelectionDrag(grid, page, e);
+            return;
+        }
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0)) return;
+
+        var pos = e.GetPosition(grid);
+        var xPt = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
+        var yPt = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
+
+        if (_normalTextDragPageIndex == page.Index && grid.IsMouseCaptured)
+        {
+            if (Math.Abs(xPt - _normalTextDragStartPoints.X) >= 3 || Math.Abs(yPt - _normalTextDragStartPoints.Y) >= 3)
+                _viewModel.PreviewNormalTextDrag(page.Index, _normalTextDragStartPoints.X, _normalTextDragStartPoints.Y, xPt, yPt);
+            return;
+        }
+
+        if (!_viewModel.IsNormalMode || _isPointerOverNormalTextActionBar || _viewModel.HasDraggedNormalTextSelection)
+            return;
+
+        _pendingHoverPoint = (page.Index, xPt, yPt);
+        _normalHoverTimer.Stop();
+        _normalHoverTimer.Start();
     }
 
     private void PageGrid_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not Grid grid) return;
-        EndAreaSelectionDrag(grid, e);
+        if (sender is not Grid grid || grid.DataContext is not PageViewModel page) return;
+
+        if (_areaSelectionPageIndex >= 0)
+        {
+            EndAreaSelectionDrag(grid, e);
+            return;
+        }
+
+        if (_normalTextDragPageIndex != page.Index || !grid.IsMouseCaptured)
+            return;
+
+        _normalTextDragPageIndex = -1;
+        grid.ReleaseMouseCapture();
+
+        var scale = _viewModel.Zoom * PageViewModel.DipPerPoint;
+        if (!(scale > 0))
+        {
+            _viewModel.ClearNormalTextAction();
+            return;
+        }
+
+        var pos = e.GetPosition(grid);
+        var xPt = Math.Clamp(pos.X / scale, 0, page.WidthPoints);
+        var yPt = Math.Clamp(pos.Y / scale, 0, page.HeightPoints);
+
+        if (Math.Abs(xPt - _normalTextDragStartPoints.X) >= 3 || Math.Abs(yPt - _normalTextDragStartPoints.Y) >= 3)
+        {
+            _viewModel.CommitNormalTextDrag(page.Index, _normalTextDragStartPoints.X, _normalTextDragStartPoints.Y, xPt, yPt);
+        }
+        else
+        {
+            _viewModel.ClearNormalTextAction();
+            _viewModel.UpdateNormalTextHover(page.Index, xPt, yPt);
+        }
+    }
+
+    private void PageGrid_MouseLeave(object sender, MouseEventArgs e)
+    {
+        _normalHoverTimer.Stop();
+        _pendingHoverPoint = null;
+        if (!_isPointerOverNormalTextActionBar)
+            _viewModel.ClearNormalTextAction(onlyIfHover: true);
+    }
+
+    private void NormalHoverTimer_Tick(object? sender, EventArgs e)
+    {
+        _normalHoverTimer.Stop();
+        if (_pendingHoverPoint is not { } pt || _isPointerOverNormalTextActionBar || !_viewModel.IsNormalMode)
+            return;
+
+        _viewModel.UpdateNormalTextHover(pt.PageIndex, pt.XPt, pt.YPt);
+    }
+
+    private void NormalTextActionBar_MouseEnter(object sender, MouseEventArgs e)
+    {
+        _isPointerOverNormalTextActionBar = true;
+        _normalHoverTimer.Stop();
+    }
+
+    private void NormalTextActionBar_MouseLeave(object sender, MouseEventArgs e)
+    {
+        _isPointerOverNormalTextActionBar = false;
     }
 
     private void AreaSelectionCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

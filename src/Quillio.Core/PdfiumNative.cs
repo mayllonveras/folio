@@ -134,4 +134,11 @@ internal static class PdfiumNative
     [DllImport(Library)]
     public static extern unsafe int FPDFText_GetText(
         IntPtr textPage, int startIndex, int count, ushort* result);
+
+    [DllImport(Library)]
+    public static extern uint FPDFText_GetUnicode(IntPtr textPage, int index);
+
+    [DllImport(Library)]
+    public static extern int FPDFText_GetCharBox(
+        IntPtr textPage, int index, out double left, out double right, out double bottom, out double top);
 }

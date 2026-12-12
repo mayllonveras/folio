@@ -127,4 +127,30 @@ public sealed class MainViewModelCommentsTests : IDisposable
         Assert.Single(savedHighlight.Replies!);
         Assert.Single(savedHighlight.Reactions!);
     }
+
+    [Fact]
+    public async Task CreateHighlightFromAreaSelection_CreatesRectangularHighlightAndStartsComment()
+    {
+        var store = CreateProfileStore("Mayllon");
+        var (vm, document) = Open("area-grafico.pdf", store);
+
+        vm.UpdateAreaSelection(0, 50, 80, 120, 90, isDragging: false);
+        vm.FinishAreaSelection();
+        Assert.True(vm.HasAreaSelection);
+
+        Assert.True(await vm.CreateHighlightFromAreaSelectionAsync(startComment: true));
+        Assert.False(vm.HasAreaSelection);
+        Assert.True(vm.IsAnnotationsSidebarOpen);
+
+        var item = Assert.Single(vm.DocumentAnnotations);
+        Assert.True(item.IsHighlight);
+        Assert.True(item.IsEditingComment);
+        Assert.Equal("Mayllon", item.Author);
+
+        var saved = Assert.Single(document.GetHighlightAnnotations(0));
+        Assert.Equal(50, saved.Left, 1);
+        Assert.Equal(80, saved.Top, 1);
+        Assert.Equal(120, saved.Width, 1);
+        Assert.Equal(90, saved.Height, 1);
+    }
 }

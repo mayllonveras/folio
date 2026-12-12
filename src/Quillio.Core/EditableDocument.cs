@@ -223,6 +223,19 @@ public sealed class EditableDocument : IDisposable
         return renderer.SelectText(pageIndex, startX, startY, endX, endY);
     }
 
+    /// <summary>Verifica se há texto sob o ponto visual informado e retorna a linha correspondente.</summary>
+    public PageTextSelection HitTestTextAt(int pageIndex, double visualX, double visualY)
+    {
+        PdfRenderer renderer;
+        lock (_stateLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            renderer = _renderer!;
+        }
+
+        return renderer.HitTestTextAt(pageIndex, visualX, visualY);
+    }
+
     /// <summary>Abre um <see cref="PdfRenderer"/> independente a partir do estado atual em memória.</summary>
     public PdfRenderer OpenRenderer()
     {
